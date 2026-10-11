@@ -3316,7 +3316,7 @@ index 265a6930cd..8195b0c77d 100644
  	WINDEMO1("barbpauper", "Demo", "PPDemo.exe", "dde8ac96c47b16cb802a38feb1f1df19", 2519617, 900),
  
 diff --git a/engines/director/director.cpp b/engines/director/director.cpp
-index 7857289f15..c4a6ec310f 100644
+index 7857289f15..2d84fe3818 100644
 --- a/engines/director/director.cpp
 +++ b/engines/director/director.cpp
 @@ -19,15 +19,22 @@
@@ -3381,7 +3381,7 @@ index 7857289f15..c4a6ec310f 100644
  	delete _lingo;
  	delete _lingoProfiler;
  
-@@ -263,7 +288,1208 @@ void renderPendingWindow() { }
+@@ -263,7 +288,1222 @@ void renderPendingWindow() { }
  }
  #endif
  
@@ -3747,8 +3747,10 @@ index 7857289f15..c4a6ec310f 100644
 +	content.clip(stage);
 +	// dans un même film le cadre ne fait que grandir (pas de zoom qui saute quand un personnage s'approche du bord) ;
 +	// il repart du contenu au changement de film
-+	static Common::String layoutMovie;
-+	if (movie->getMacName() == layoutMovie && !_sondeFoCrop.isEmpty())
++	// (le cadre retenu n'est repris que s'il a été retenu DANS ce film : sinon celui d'un écran plein, menu ou nom,
++	// restait collé à tout le film suivant, retour iPhone du 11/10)
++	static Common::String layoutMovie, cropMovie;
++	if (movie->getMacName() == layoutMovie && !_sondeFoCrop.isEmpty() && cropMovie == layoutMovie)
 +		content.extend(_sondeFoCrop);
 +	else if (movie->getMacName() != layoutMovie) {
 +		layoutMovie = movie->getMacName();
@@ -3763,6 +3765,7 @@ index 7857289f15..c4a6ec310f 100644
 +	if (_sondeTouchHeld || _sondeKeyHeld || now - _sondeFoSince < 400 || _sondeFoPending == _sondeFoCrop)
 +		return;
 +	_sondeFoCrop = _sondeFoPending;
++	cropMovie = layoutMovie;
 +	Common::String crop = Common::String::format("%d %d %d %d %d %d", (int)_sondeFoCrop.top, (int)_sondeFoCrop.bottom, 0,
 +		(int)_sondeFoCrop.left, (int)_sondeFoCrop.right, 0);
 +	sondeForestiaKeys(movie);
@@ -3781,6 +3784,7 @@ index 7857289f15..c4a6ec310f 100644
 +	bool inSave = sondeScreenName().equalsIgnoreCase("s00_save") ||
 +		(gameIsAlbert5() && getCurrentMovie() && getCurrentMovie()->getMacName().hasPrefixIgnoreCase("s00_save"));
 +	int focusY = 280;
++	Common::Rect field;
 +	// Forestia : un champ de saisie actif (nom du joueur, Forestia 1) ouvre le clavier de l'iPhone
 +	if (gameIsForestia() && _stage && _stage->getCurrentMovie()) {
 +		Movie *mv = _stage->getCurrentMovie();
@@ -3789,9 +3793,11 @@ index 7857289f15..c4a6ec310f 100644
 +		if (ch && sc && ch < sc->_channels.size() && sc->_channels[ch]->_visible && sc->_channels[ch]->_sprite &&
 +				sc->_channels[ch]->_sprite->_editable) {
 +			inSave = true;
-+			focusY = sc->_channels[ch]->getBbox().bottom;
++			field = sc->_channels[ch]->getBbox();
++			focusY = field.bottom;
 +		}
 +	}
++	_sondeKbField = field;
 +	if (inSave && !_sondeKeyboardOn) {
 +		ConfMan.setInt("album_kb_focus_y", focusY, Common::ConfigManager::kTransientDomain);
 +		g_system->setFeatureState(OSystem::kFeatureVirtualKeyboard, true);
@@ -3805,9 +3811,17 @@ index 7857289f15..c4a6ec310f 100644
 +
 +void DirectorEngine::sondeTapNameArea(int x, int y) {
 +#ifdef IPHONE
-+	if (_sondeKeyboardOn && !g_system->getFeatureState(OSystem::kFeatureVirtualKeyboard)
-+			&& Common::Rect(210, 160, 430, 340).contains(x, y))
++	if (!_sondeKeyboardOn)
++		return;
++	Common::Rect zone = _sondeKbField.isEmpty() ? Common::Rect(210, 160, 430, 340) : _sondeKbField;
++	if (!_sondeKbField.isEmpty())
++		zone.grow(12);	// marge pour le doigt
++	bool shown = g_system->getFeatureState(OSystem::kFeatureVirtualKeyboard);
++	if (!shown && zone.contains(x, y))
 +		g_system->setFeatureState(OSystem::kFeatureVirtualKeyboard, true);
++	// Forestia : toucher ailleurs que dans le champ (bouton d'âge, OK...) range le clavier
++	else if (shown && !_sondeKbField.isEmpty() && !zone.contains(x, y))
++		g_system->setFeatureState(OSystem::kFeatureVirtualKeyboard, false);
 +#endif
 +}
 +
@@ -4590,7 +4604,7 @@ index 7857289f15..c4a6ec310f 100644
  	debug("Starting v%d Director game", getVersion());
  
  	// We want to avoid GUI errors for buildbot, because they hang it
-@@ -391,6 +1617,12 @@ Common::Error DirectorEngine::run() {
+@@ -391,6 +1631,12 @@ Common::Error DirectorEngine::run() {
  		DT::renderPendingWindow();
  
  		draw();
@@ -4603,7 +4617,7 @@ index 7857289f15..c4a6ec310f 100644
  		while (!_windowsToForget.empty()) {
  			Window *window = _windowsToForget.back();
  			_windowsToForget.pop_back();
-@@ -451,8 +1683,15 @@ Common::String DirectorEngine::getEXEName() const {
+@@ -451,8 +1697,15 @@ Common::String DirectorEngine::getEXEName() const {
  void DirectorEngine::parseOptions() {
  	_options.startMovie.startFrame = -1;
  
@@ -4621,7 +4635,7 @@ index 7857289f15..c4a6ec310f 100644
  	Common::StringTokenizer tok(ConfMan.get("start_movie"), ",");
  
 diff --git a/engines/director/director.h b/engines/director/director.h
-index 82b393d4d0..66de08ab0e 100644
+index 82b393d4d0..f277fdbf57 100644
 --- a/engines/director/director.h
 +++ b/engines/director/director.h
 @@ -157,6 +157,15 @@ const int SCALE_THRESHOLD = 0x100;
@@ -4640,7 +4654,7 @@ index 82b393d4d0..66de08ab0e 100644
  	DirectorEngine(OSystem *syst, const DirectorGameDescription *gameDesc);
  	~DirectorEngine() override;
  
-@@ -291,6 +300,42 @@ public:
+@@ -291,6 +300,43 @@ public:
  
  protected:
  	Common::Error run() override;
@@ -4650,6 +4664,7 @@ index 82b393d4d0..66de08ab0e 100644
 +	void sondeKeyboardTick();
 +	void sondeTapNameArea(int x, int y);
 +	bool _sondeKeyboardOn = false;
++	Common::Rect _sondeKbField;	// Forestia : champ de saisie qui a ouvert le clavier (vide = écran du nom des jeux Ernest)
 +	void sondePublishTabs();
 +	// Sonde Ernest 4-5 : mise en page iPhone comme les jeux 1-3 (image recadrée sur le livre, onglets et barre d'outils
 +	// masqués, outils en boutons iOS dans la bande de gauche)
@@ -4683,7 +4698,7 @@ index 82b393d4d0..66de08ab0e 100644
  
  public:
  	const DirectorGameDescription *_gameDescription;
-@@ -312,6 +357,7 @@ public:
+@@ -312,6 +358,7 @@ public:
  	bool _vfwPaletteHack;
  
  	uint16 _key;
@@ -4691,7 +4706,7 @@ index 82b393d4d0..66de08ab0e 100644
  	int _keyCode;
  	byte _keyFlags;
  
-@@ -378,6 +424,7 @@ struct DirectorPlotData {
+@@ -378,6 +425,7 @@ struct DirectorPlotData {
  	uint32 backColor;
  	uint32 foreColor;
  	bool applyColor = false;
@@ -4699,7 +4714,7 @@ index 82b393d4d0..66de08ab0e 100644
  
  	// graphics.cpp
  	void setApplyColor();
-@@ -396,7 +443,7 @@ struct DirectorPlotData {
+@@ -396,7 +444,7 @@ struct DirectorPlotData {
  	                                                srf(old.srf), dst(old.dst),
  	                                                destRect(old.destRect), srcPoint(old.srcPoint),
  	                                                colorWhite(old.colorWhite), colorBlack(old.colorBlack),
@@ -4709,7 +4724,7 @@ index 82b393d4d0..66de08ab0e 100644
  			ms = new MacShape(*old.ms);
  		} else {
 diff --git a/engines/director/events.cpp b/engines/director/events.cpp
-index f843756913..b79f36ec4d 100644
+index f843756913..8bd50e5ea8 100644
 --- a/engines/director/events.cpp
 +++ b/engines/director/events.cpp
 @@ -22,6 +22,7 @@
@@ -4720,7 +4735,7 @@ index f843756913..b79f36ec4d 100644
  #include "common/translation.h"
  
  #include "audio/mixer.h"
-@@ -49,7 +50,149 @@ bool DirectorEngine::pollEvent(Common::Event &event) {
+@@ -49,7 +50,158 @@ bool DirectorEngine::pollEvent(Common::Event &event) {
  		event = _injectedEvents.remove_at(0);
  		return true;
  	}
@@ -4767,6 +4782,15 @@ index f843756913..b79f36ec4d 100644
 +
 +bool DirectorEngine::sondeTouchFilter(Common::Event &event) {
 +	uint32 now = g_system->getMillis();
++	// Forestia : Entrée sur le clavier de l'iPhone pendant la saisie du nom = fin de saisie, on range le clavier
++	// (le jeu ne s'en sert pas : on valide en touchant l'âge, et un retour à la ligne finirait dans le nom)
++	if ((event.type == Common::EVENT_KEYDOWN || event.type == Common::EVENT_KEYUP) && _sondeKeyboardOn &&
++			!_sondeKbField.isEmpty() &&
++			(event.kbd.keycode == Common::KEYCODE_RETURN || event.kbd.keycode == Common::KEYCODE_KP_ENTER)) {
++		if (event.type == Common::EVENT_KEYDOWN)
++			g_system->setFeatureState(OSystem::kFeatureVirtualKeyboard, false);
++		return true;
++	}
 +	if (event.type == Common::EVENT_MOUSEMOVE && event.customType == kSondeTouchBegan) {
 +		_sondePendingUpAfter = false;	// un tab en attente est remplacé par le doigt
 +		_sondeHasDeferredMove = false;
@@ -4871,7 +4895,7 @@ index f843756913..b79f36ec4d 100644
  }
  
  bool DirectorEngine::processSysEvents(bool captureClick, bool skipWindowManager) {
-@@ -231,14 +374,17 @@ bool Movie::processSysEvent(Common::Event &event) {
+@@ -231,14 +383,17 @@ bool Movie::processSysEvent(Common::Event &event) {
  				if (g_system->getEventManager()->getButtonState() == 0)
  					return true;
  
@@ -4893,7 +4917,7 @@ index f843756913..b79f36ec4d 100644
  				}
  			} else {
  				if (_lastEnteredChannelId) {
-@@ -258,11 +404,12 @@ bool Movie::processSysEvent(Common::Event &event) {
+@@ -258,11 +413,12 @@ bool Movie::processSysEvent(Common::Event &event) {
  		} else {
  			pos = event.mouse;
  
@@ -4907,7 +4931,7 @@ index f843756913..b79f36ec4d 100644
  
  			// FIXME: Check if these are tracked with the right mouse button
  			_lastEventTime = g_director->getMacTicks();
-@@ -307,6 +454,13 @@ bool Movie::processSysEvent(Common::Event &event) {
+@@ -307,6 +463,13 @@ bool Movie::processSysEvent(Common::Event &event) {
  
  			debugC(3, kDebugEvents, "Movie::processSysEvent(): Button Up @(%d, %d), movie '%s'", pos.x, pos.y, _macName.c_str());
  
@@ -4921,7 +4945,7 @@ index f843756913..b79f36ec4d 100644
  			LEvent ev = kEventMouseUp;
  			// In D5 and up, right mouse clicks don't trigger the mouseUp handler.
  			// They are caught by the rightMouseUp handler only.
-@@ -323,7 +477,46 @@ bool Movie::processSysEvent(Common::Event &event) {
+@@ -323,7 +486,46 @@ bool Movie::processSysEvent(Common::Event &event) {
  				}
  			}
  
@@ -4969,7 +4993,7 @@ index f843756913..b79f36ec4d 100644
  
  			// D5 has special behavior here
  			if (g_director->getVersion() >= 500 && g_director->getVersion() < 600) {
-@@ -338,6 +531,7 @@ bool Movie::processSysEvent(Common::Event &event) {
+@@ -338,6 +540,7 @@ bool Movie::processSysEvent(Common::Event &event) {
  	case Common::EVENT_KEYDOWN:
  		_vm->_keyCode = _vm->_KeyCodes.contains(event.kbd.keycode) ? _vm->_KeyCodes[event.kbd.keycode] : 0;
  		_vm->_key = event.kbd.ascii;
@@ -4977,7 +5001,7 @@ index f843756913..b79f36ec4d 100644
  		// While most non-letter keys don't affect "the keyPress", there
  		// are some that do and (sadly) we have to account for that.
  		switch (event.kbd.keycode) {
-@@ -380,6 +574,7 @@ bool Movie::processSysEvent(Common::Event &event) {
+@@ -380,6 +583,7 @@ bool Movie::processSysEvent(Common::Event &event) {
  	case Common::EVENT_KEYUP:
  		result = processInputEvent(kEventKeyUp, sc->getSpriteIDOfActiveWidget());
  		_vm->_keyFlags = event.kbd.flags;
