@@ -1,0 +1,24 @@
+FORESTIA SUR iOS : PRÉPARATEUR (version bêta)
+
+Transforme le CD de Forestia, Forestia Junior ou Révoltozoo en application iPhone.
+
+1. Installer Python 3 si besoin : https://www.python.org/downloads/
+   (sous Windows, cocher « Add Python to PATH » pendant l'installation).
+2. Double-cliquer sur le lanceur de votre système :
+     - macOS   : « Preparer (macOS).command »
+                 (la 1re fois, le Mac refuse de l'ouvrir : Réglages Système > Confidentialité et sécurité,
+                 tout en bas, « Ouvrir quand même »)
+     - Windows : « Preparer (Windows).bat »
+     - Linux   : ./preparer-linux.sh dans un terminal
+                 (sous Debian/Ubuntu, il faut aussi : sudo apt install python3-venv)
+3. Glisser dans la fenêtre l'image de votre CD, puis appuyer sur Entrée. Le jeu est reconnu tout seul.
+   Formats acceptés : .iso, image brute .bin ou .img (ou son .cue / .ccd), archive .7z / .zip qui la contient,
+   ou le dossier du CD. Une archive .rar doit d'abord être dépliée.
+   Révoltozoo tient sur deux CD : le préparateur demande le second.
+4. L'application apparaît dans le dossier « apps » (fichier .ipa ; quelques minutes pour Junior et Révoltozoo,
+   dont les sons et les vidéos sont convertis).
+5. L'installer sur iPhone ou iPad avec votre outil de sideloading habituel (Feather, AltStore, Sideloadly...) :
+   l'application n'est pas signée, c'est cet outil qui la signe pour votre appareil.
+
+Le dossier « coquilles » contient les trois applications SANS les jeux, et le dossier « soundfont » la banque de
+sons qui sert à rejouer les musiques de Junior : ne pas les déplacer.
