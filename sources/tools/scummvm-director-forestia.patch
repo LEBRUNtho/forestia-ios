@@ -3316,7 +3316,7 @@ index 265a6930cd..8195b0c77d 100644
  	WINDEMO1("barbpauper", "Demo", "PPDemo.exe", "dde8ac96c47b16cb802a38feb1f1df19", 2519617, 900),
  
 diff --git a/engines/director/director.cpp b/engines/director/director.cpp
-index 7857289f15..2d84fe3818 100644
+index 7857289f15..9acc156eb5 100644
 --- a/engines/director/director.cpp
 +++ b/engines/director/director.cpp
 @@ -19,15 +19,22 @@
@@ -3381,7 +3381,7 @@ index 7857289f15..2d84fe3818 100644
  	delete _lingo;
  	delete _lingoProfiler;
  
-@@ -263,7 +288,1222 @@ void renderPendingWindow() { }
+@@ -263,7 +288,1224 @@ void renderPendingWindow() { }
  }
  #endif
  
@@ -3717,6 +3717,8 @@ index 7857289f15..2d84fe3818 100644
 +			continue;
 +		if (ch->_sprite->_castId.member <= 0 && !ch->_sprite->_spriteType)
 +			continue;
++		if (i == 110 && !strcmp(getGameId(), "forestia"))
++			continue;	// Forestia 1 : curseur dessiné par le jeu, il suit le doigt (agrandissait le cadre près des bords)
 +		Common::Rect r = ch->getBbox();
 +		r.clip(stage);
 +		if (r.width() <= 2 || r.height() <= 2)
@@ -4604,7 +4606,7 @@ index 7857289f15..2d84fe3818 100644
  	debug("Starting v%d Director game", getVersion());
  
  	// We want to avoid GUI errors for buildbot, because they hang it
-@@ -391,6 +1631,12 @@ Common::Error DirectorEngine::run() {
+@@ -391,6 +1633,12 @@ Common::Error DirectorEngine::run() {
  		DT::renderPendingWindow();
  
  		draw();
@@ -4617,7 +4619,7 @@ index 7857289f15..2d84fe3818 100644
  		while (!_windowsToForget.empty()) {
  			Window *window = _windowsToForget.back();
  			_windowsToForget.pop_back();
-@@ -451,8 +1697,15 @@ Common::String DirectorEngine::getEXEName() const {
+@@ -451,8 +1699,15 @@ Common::String DirectorEngine::getEXEName() const {
  void DirectorEngine::parseOptions() {
  	_options.startMovie.startFrame = -1;
  
@@ -11996,10 +11998,19 @@ index 6c895163dc..c91591e2cd 100644
  private:
  	void setLastPlayedSound(int soundChannel, SoundID soundId, bool stopOnZero = true);
 diff --git a/engines/director/sprite.cpp b/engines/director/sprite.cpp
-index cd001b885a..1247082810 100644
+index cd001b885a..cbe21a92c3 100644
 --- a/engines/director/sprite.cpp
 +++ b/engines/director/sprite.cpp
-@@ -106,6 +106,15 @@ Sprite& Sprite::operator=(const Sprite &sprite) {
+@@ -21,6 +21,8 @@
+ 
+ #include "graphics/macgui/macwidget.h"
+ 
++#include "common/config-manager.h"
++
+ #include "director/director.h"
+ #include "director/frame.h"
+ #include "director/movie.h"
+@@ -106,6 +108,15 @@ Sprite& Sprite::operator=(const Sprite &sprite) {
  	_colorcode = sprite._colorcode;
  	_blendAmount = sprite._blendAmount;
  	_unk3 = sprite._unk3;
@@ -12015,7 +12026,7 @@ index cd001b885a..1247082810 100644
  
  	_enabled = sprite._enabled;
  	_castId = sprite._castId;
-@@ -348,6 +357,26 @@ bool Sprite::getEditable() {
+@@ -348,6 +359,26 @@ bool Sprite::getEditable() {
  	return _editable || _cast->isEditable();
  }
  
@@ -12042,7 +12053,7 @@ index cd001b885a..1247082810 100644
  bool Sprite::respondsToMouse() {
  	if (_moveable)
  		return true;
-@@ -357,11 +386,25 @@ bool Sprite::respondsToMouse() {
+@@ -357,11 +388,25 @@ bool Sprite::respondsToMouse() {
  
  	// A movie cast member is interactive only when its scripts are enabled:
  	// its embedded movie may then have mouse handlers to route clicks into.
@@ -12070,7 +12081,7 @@ index cd001b885a..1247082810 100644
  		if (_behaviors.size() > 0)
  			return true;
  	}
-@@ -387,6 +430,14 @@ bool Sprite::isActive() {
+@@ -387,6 +432,14 @@ bool Sprite::isActive() {
  	if (_cast && _cast->_type == kCastButton)
  		return true;
  
@@ -12085,7 +12096,7 @@ index cd001b885a..1247082810 100644
  	return (_movie->getScriptContext(kScoreScript, _scriptId) != nullptr)
  		|| (_movie->getScriptContext(kCastScript, _castId) != nullptr);
  }
-@@ -513,8 +564,16 @@ Common::Rect Sprite::getBbox(bool unstretched) {
+@@ -513,14 +566,37 @@ Common::Rect Sprite::getBbox(bool unstretched) {
  	Common::Rect result(_width, _height);
  	// If this is a cast member, use the cast member's getBbox function
  	// so we start with a rect containing the correct registration offset.
@@ -12104,7 +12115,28 @@ index cd001b885a..1247082810 100644
  
  	// The origin of the rect should be at the registration offset,
  	// e.g. for bitmap sprites this defaults to the centre.
-@@ -633,7 +692,8 @@ void Sprite::setCast(CastMemberID memberID, bool replaceDims) {
+ 	// Now we move the rect to the correct spot.
+ 	Common::Point startPos = _startPoint;
+ 	result.translate(startPos.x, startPos.y);
++	// Forestia (iPhone/iPad) : la flèche « RETOUR », sous le cadre de la forêt, obligeait à garder toute la bande du bas
++	// dans l'image (cadre moins zoomé) ; elle passe en haut de la colonne d'outils de droite, place vide. Dessin et
++	// toucher passent tous deux par ce cadre (retour iPhone du 12/10). Pas tout en haut : l'outil propre au chapitre
++	// (sprite 49, ex. « PLAN PAINT ») y apparaît ; entre lui (61-101) et l'album (285), la colonne est libre
++	if (_cast && result.top >= 420 && result.height() < 60 && result.width() < 120 && g_director->gameIsForestia() &&
++			!strcmp(g_director->getGameId(), "forestia")) {
++		static int layout = -1;
++		if (layout < 0)
++			layout = ConfMan.hasKey("album_layout") && ConfMan.getBool("album_layout") ? 1 : 0;
++		CastMemberInfo *info = layout ? _cast->getInfo() : nullptr;
++		// « Potar1235.PICT » (P&AF) / « Potar12351 » (PAF3) = la même flèche en surbrillance (doigt dessus, script « retour »)
++		if (info && (info->name.equalsIgnoreCase("RETOUR") || info->name.equalsIgnoreCase("Potar1235.PICT") ||
++				info->name.equalsIgnoreCase("Potar12351")))
++			result.translate(594 - (result.left + result.right) / 2, 175 - result.top);
++	}
+ 	return result;
+ 
+ }
+@@ -633,7 +709,8 @@ void Sprite::setCast(CastMemberID memberID, bool replaceDims) {
  			case kCastDigitalVideo:
  				// A video the score sizes to 0x0 is intentionally invisible (a
  				// hidden timing/audio clock); keep it, don't force native size.
