@@ -77,6 +77,9 @@ $PB -c "Add :UIStatusBarHidden bool true" $APP/Info.plist
 $PB -c "Add :UIViewControllerBasedStatusBarAppearance bool false" $APP/Info.plist
 # écran de démarrage noir moderne (sinon mode compatibilité iPhone 5)
 cp -R $PROJ/tools/launch/LaunchScreen.storyboardc $APP/
+# iCloud évince parfois ce paquet (copie vide = app en mode compatibilité) : secours hors iCloud
+[ -f $APP/LaunchScreen.storyboardc/Info.plist ] || { rm -rf $APP/LaunchScreen.storyboardc; cp -R $WORK/launch-local/LaunchScreen.storyboardc $APP/; }
+[ -f $APP/LaunchScreen.storyboardc/Info.plist ] || { echo '!! écran de démarrage absent'; exit 1; }
 rm -f $APP/LaunchImage*.png
 for key in UILaunchImages UILaunchImages~ipad UILaunchImages~iphone UILaunchImageFile UILaunchImageFile~ipad UILaunchStoryboardName; do
   $PB -c "Delete :$key" $APP/Info.plist 2>/dev/null || true

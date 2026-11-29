@@ -563,11 +563,28 @@ index d038b4a76f..624943bdba 100644
  			if (!ConfMan.getBool("keyboard_fn_bar")) {
  				[inputView detachAccessoryView];
  			}
+diff --git a/backends/platform/ios7/ios7_mouse_controller.mm b/backends/platform/ios7/ios7_mouse_controller.mm
+index cf35a2e637..57523dec4e 100644
+--- a/backends/platform/ios7/ios7_mouse_controller.mm
++++ b/backends/platform/ios7/ios7_mouse_controller.mm
+@@ -57,6 +57,12 @@ - (void)mouseDidConnect:(NSNotification *)notification {
+ #ifdef __IPHONE_14_0
+ 	[self setIsConnected:YES];
+ 	_mouse = (GCMouse*)notification.object;
++#if TARGET_OS_IOS
++	// Forestia : souris / trackpad (Magic Keyboard) utilisés comme un doigt : pointeur iOS visible et libre
++	// (prefersPointerLocked = NO), clic = toucher au point du pointeur (ios7_touch_controller.mm), survol par
++	// UIHoverGestureRecognizer (ios7_video.mm). Le déplacement relatif d'un pointeur invisible n'est plus utilisé.
++	return;
++#endif
+ 
+ 	_mouse.mouseInput.mouseMovedHandler = ^(GCMouseInput * _Nonnull mouse, float deltaX, float deltaY) {
+ 		CGFloat scaledDeltaX = deltaX * [[self view] contentScaleFactor] + _dxReminder;
 diff --git a/backends/platform/ios7/ios7_options.mm b/backends/platform/ios7/ios7_options.mm
-index f2b987b1ca..0476dd07a7 100644
+index f2b987b1ca..5684d9187d 100644
 --- a/backends/platform/ios7/ios7_options.mm
 +++ b/backends/platform/ios7/ios7_options.mm
-@@ -513,20 +513,34 @@
+@@ -513,20 +513,40 @@
  	ConfMan.registerDefault("gamepad_controller_minimal_layout", false);
  
  	ConfMan.registerDefault("touch_mode_menus", "direct");
@@ -593,6 +610,12 @@ index f2b987b1ca..0476dd07a7 100644
 +
 +	ConfMan.registerDefault("onscreen_control", false);	// Sonde Album : le jeu a son propre menu
 +	ConfMan.registerDefault("filtering", true);	// Sonde Album : agrandissement lissé
++	// Forestia : netteté sur Retina (« bilinéaire net ») : l'image 640×480 est d'abord doublée sans lissage, puis le reste
++	// de l'agrandissement est lissé. Lissage seul (×4,3 sur iPad Pro 13 pouces) = dessins flous ; doublage ×4 = trame
++	// des 256 couleurs trop marquée. ×2 puis lissage : contours nets, trame adoucie (comparé au simulateur iPad Pro 13).
++	// Une ligne scale_factor=… dans scummvm.ini l'emporte.
++	ConfMan.registerDefault("scaler", "normal");
++	ConfMan.registerDefault("scale_factor", 2);
 +	ConfMan.registerDefault("album_touch_snap", 28);	// Sonde Album : tolérance de clic (pixels du jeu)
 +	ConfMan.registerDefault("album_hide_cursor", true);	// Sonde Album : pas de curseur au doigt
 +	ConfMan.registerDefault("enable_unsupported_game_warning", false);	// Sonde Album : moteur Director « instable », pas d'avertissement
@@ -973,11 +996,67 @@ index 2f92bd0392..12d7898feb 100644
  }
  
  @end
+diff --git a/backends/platform/ios7/ios7_scummvm_view_controller.mm b/backends/platform/ios7/ios7_scummvm_view_controller.mm
+index 7dd7047740..3ad193c079 100644
+--- a/backends/platform/ios7/ios7_scummvm_view_controller.mm
++++ b/backends/platform/ios7/ios7_scummvm_view_controller.mm
+@@ -43,7 +43,9 @@ - (BOOL)prefersHomeIndicatorAutoHidden {
+ 
+ - (BOOL)prefersPointerLocked {
+ 	/* This hides the OS cursor so ScummVM has to draw one */
+-	return YES;
++	// Forestia : le curseur de ScummVM est masqué (jeu au doigt) : avec une souris ou un trackpad, on garde le pointeur
++	// d'iOS, visible, et ses clics arrivent comme des touchers
++	return NO;
+ }
+ 
+ #if TARGET_OS_IOS
 diff --git a/backends/platform/ios7/ios7_touch_controller.mm b/backends/platform/ios7/ios7_touch_controller.mm
-index 5d6bd2bdc7..12135921b3 100644
+index 5d6bd2bdc7..81dad4a97c 100644
 --- a/backends/platform/ios7/ios7_touch_controller.mm
 +++ b/backends/platform/ios7/ios7_touch_controller.mm
-@@ -79,10 +79,20 @@ - (void)touchesMoved:(NSSet *)touches withEvent:(UIEvent *)event {
+@@ -49,6 +49,12 @@ - (BOOL)shouldHandleTouch:(UITouch *)touch {
+ 	// they are required as the Apple TV remote sends touh events
+ 	// but no mouse events.
+ #if TARGET_OS_IOS
++	// Forestia : un clic de souris ou de trackpad (Magic Keyboard, pointeur visible) arrive comme un toucher au point du
++	// pointeur : traité comme un doigt (le déplacement relatif GCMouse est coupé, voir ios7_mouse_controller.mm)
++	if (@available(iOS 13.4, *)) {
++		if (touch != nil && touch.type == UITouchTypeIndirectPointer)
++			return YES;
++	}
+ 	return touch != nil && (touch.type == UITouchTypeDirect || touch.type == UITouchTypePencil);
+ #else
+ 	return YES;
+@@ -56,7 +62,13 @@ - (BOOL)shouldHandleTouch:(UITouch *)touch {
+ }
+ 
+ - (void)touchesBegan:(NSSet *)touches withEvent:(UIEvent *)event {
+-	_touch = [touches anyObject];
++	// Forestia : main entière sur l'écran : le premier doigt garde la main tant qu'il est posé (les suivants ne
++	// déplacent pas le pointeur et ne relancent pas d'appui)
++	// (_touch est retenu : sa phase reste lisible même si sa fin n'est jamais arrivée)
++	if (_touch != nil && _touch.phase != UITouchPhaseEnded && _touch.phase != UITouchPhaseCancelled)
++		return;
++	[_touch release];
++	_touch = [[touches anyObject] retain];
+ 
+ 	if ([self shouldHandleTouch:_touch]) {
+ 		CGPoint p = [self getLocationInView:_touch];
+@@ -65,9 +77,10 @@ - (void)touchesBegan:(NSSet *)touches withEvent:(UIEvent *)event {
+ }
+ 
+ - (void)touchesMoved:(NSSet *)touches withEvent:(UIEvent *)event {
+-	UITouch *t = [touches anyObject];
++	// Forestia : suivre NOTRE doigt même si d'autres bougent en même temps (anyObject pouvait en prendre un autre)
++	UITouch *t = (_touch != nil && [touches containsObject:_touch]) ? _touch : nil;
+ 
+-	if (t != _touch) {
++	if (t == nil || t != _touch) {
+ 		// We shouldn't end up here but if we do bail out
+ 		return;
+ 	}
+@@ -79,10 +92,27 @@ - (void)touchesMoved:(NSSet *)touches withEvent:(UIEvent *)event {
  }
  
  - (void)touchesEnded:(NSSet *)touches withEvent:(UIEvent *)event {
@@ -986,6 +1065,10 @@ index 5d6bd2bdc7..12135921b3 100644
 +		CGPoint p = [self getLocationInView:_touch];
 +		[[self view] addEvent:InternalEvent(kInputTouchEnded, p.x, p.y)];
 +	}
++	// Forestia : un autre doigt levé ne libère pas le nôtre
++	if (_touch != nil && ![touches containsObject:_touch])
++		return;
++	[_touch release];
  	_touch = nil;
  }
  
@@ -995,6 +1078,9 @@ index 5d6bd2bdc7..12135921b3 100644
 +		CGPoint p = [self getLocationInView:_touch];
 +		[[self view] addEvent:InternalEvent(kInputTouchEnded, p.x, p.y)];
 +	}
++	if (_touch != nil && ![touches containsObject:_touch])
++		return;
++	[_touch release];
  	_touch = nil;
  }
  
@@ -1011,7 +1097,7 @@ index 011c75ae0e..bdf505701b 100644
  #endif
  
 diff --git a/backends/platform/ios7/ios7_video.mm b/backends/platform/ios7/ios7_video.mm
-index a64f0efe65..932156c5bf 100644
+index a64f0efe65..2d0a02753f 100644
 --- a/backends/platform/ios7/ios7_video.mm
 +++ b/backends/platform/ios7/ios7_video.mm
 @@ -102,6 +102,22 @@ @implementation iPhoneView {
@@ -1046,7 +1132,33 @@ index a64f0efe65..932156c5bf 100644
  	[oneFingerLongPressGesture setAllowedTouchTypes:@[@(UITouchTypeDirect),@(UITouchTypePencil)]];
  	[oneFingerLongPressGesture setDelaysTouchesBegan:NO];
  	[oneFingerLongPressGesture setDelaysTouchesEnded:NO];
-@@ -553,6 +571,533 @@ -(void)safeAreaInsetsDidChange {
+@@ -337,6 +355,25 @@ - (void)setupGestureRecognizers {
+ 	[self addGestureRecognizer:pencilThreeTapGesture];
+ 	[self addGestureRecognizer:pencilTwoTapLongTouchGesture];
+ 
++	// Forestia (jeux pour enfants, toute la main sur l'écran) : gestes ScummVM à plusieurs doigts coupés. Ils ouvraient
++	// le menu ScummVM (2 doigts vers le bas), passaient en mode pavé tactile (2 doigts à droite), affichaient la manette
++	// virtuelle (2 doigts à gauche), ouvraient le clavier (pincement), envoyaient des flèches (3 doigts), Échap
++	// (double tape à 2 doigts) ou un clic droit (2 doigts, Pencil) ; balayages et pincement annulaient en plus le doigt
++	// en cours (dessin interrompu). Reconnaisseurs gardés mais inactifs (touchesMoved: leur parle encore). Le clavier du
++	// nom (Forestia 1) est ouvert par le moteur, pas par un geste. Seuls restent le tapotement et l'appui à un doigt.
++	for (UIGestureRecognizer *g in @[pinchKeyboard, swipeRight, swipeLeft, swipeUp, swipeDown, swipeRight3, swipeLeft3,
++			swipeUp3, swipeDown3, doubleTapTwoFingers, twoFingerTapGesture, twoFingerLongPressGesture, pencilThreeTapGesture,
++			pencilTwoTapLongTouchGesture])
++		g.enabled = NO;
++
++	// Forestia : pointeur de souris / trackpad (et Apple Pencil en survol) qui se déplace sans appui = survol dans le jeu
++	// (loupe, objets qui réagissent au survol), comme un doigt qui glisse
++	if (@available(iOS 13.0, *)) {
++		UIHoverGestureRecognizer *hover = [[UIHoverGestureRecognizer alloc] initWithTarget:self action:@selector(forestiaHover:)];
++		[self addGestureRecognizer:hover];
++		[hover release];
++	}
++
+ 	[pinchKeyboard release];
+ 	[swipeRight release];
+ 	[swipeLeft release];
+@@ -553,6 +590,533 @@ -(void)safeAreaInsetsDidChange {
  	[super safeAreaInsetsDidChange];
  
  	[self adjustViewFrameForSafeArea];
@@ -1580,7 +1692,36 @@ index a64f0efe65..932156c5bf 100644
  }
  #endif
  
-@@ -947,3 +1492,52 @@ - (void) endBackgroundSaveStateTask {
+@@ -802,6 +1366,15 @@ - (void)keyboardPinch:(UIPinchGestureRecognizer *)recognizer {
+ }
+ #endif
+ 
++- (void)forestiaHover:(UIGestureRecognizer *)recognizer API_AVAILABLE(ios(13.0)) {
++	if (recognizer.state != UIGestureRecognizerStateBegan && recognizer.state != UIGestureRecognizerStateChanged)
++		return;
++	CGPoint p = [recognizer locationInView:self];
++	p.x *= self.contentScaleFactor;
++	p.y *= self.contentScaleFactor;
++	[self addEvent:InternalEvent(kInputTouchMoved, p.x, p.y)];
++}
++
+ - (void)oneFingerTap:(UITapGestureRecognizer *)recognizer {
+ 	if (recognizer.state == UIGestureRecognizerStateEnded) {
+ 		[self addEvent:InternalEvent(kInputTap, kUIViewTapSingle, 1)];
+@@ -892,6 +1465,12 @@ - (void)handleKeyPress:(unichar)c withModifierFlags:(int)f {
+ }
+ 
+ - (void)handleMainMenuKey {
++#if TARGET_OS_IOS
++	// Forestia : jamais de menu ScummVM par-dessus le jeu (bouton Menu d'une manette, raccourci du clavier matériel) :
++	// le jeu a sa propre sortie et la partie est sauvegardée d'office
++	if ([self isInGame])
++		return;
++#endif
+ 	if ([self isInGame]) {
+ 		[self addEvent:InternalEvent(kInputMainMenu, 0, 0)];
+ 	}
+@@ -947,3 +1526,54 @@ - (void) endBackgroundSaveStateTask {
  }
  
  @end
@@ -1600,7 +1741,9 @@ index a64f0efe65..932156c5bf 100644
 +		UIPrintInteractionController *pc = [UIPrintInteractionController sharedPrintController];
 +		UIPrintInfo *info = [UIPrintInfo printInfo];
 +		info.outputType = UIPrintInfoOutputPhoto;
-+		info.jobName = @"L'oncle Ernest";
++		// Forestia : nom de l'app (nom proposé pour le fichier PDF / l'image partagée)
++		NSString *appName = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleDisplayName"];
++		info.jobName = appName.length ? appName : @"Forestia";
 +		info.orientation = UIPrintInfoOrientationLandscape;
 +		pc.printInfo = info;
 +		pc.printingItem = img;
@@ -2168,7 +2311,7 @@ index bef8577884..90f4a4698b 100644
  	bool _emptyFile;
  	FrameRateType _frameRateType;
 diff --git a/engines/director/castmember/filmloop.cpp b/engines/director/castmember/filmloop.cpp
-index 3b700f6a6f..5fe69caf4b 100644
+index 3b700f6a6f..167a11867d 100644
 --- a/engines/director/castmember/filmloop.cpp
 +++ b/engines/director/castmember/filmloop.cpp
 @@ -104,11 +104,17 @@ bool FilmLoopCastMember::isModified() {
@@ -2274,7 +2417,7 @@ index 3b700f6a6f..5fe69caf4b 100644
  		for (auto &it : _children) {
  			if (it.tag == MKTAG('S', 'C', 'V', 'W')) {
  				filmLoopId = it.index;
-@@ -252,8 +292,157 @@ void FilmLoopCastMember::load() {
+@@ -252,8 +292,181 @@ void FilmLoopCastMember::load() {
  	if (loop) {
  		debugC(2, kDebugLoading, "****** FilmLoopCastMember::load(): Loading '%s' id: %d, %d bytes", tag2str(tag), filmLoopId, (int)loop->size());
  		_score = new Score(g_director->getCurrentMovie(), false);
@@ -2332,13 +2475,32 @@ index 3b700f6a6f..5fe69caf4b 100644
 +				bestSize += sameSize(_cast, ids[k], sizes[k]) ? 1 : 0;
 +				bestCount += usable(_cast, ids[k]) ? 1 : 0;
 +			}
++			// Forestia Junior : si la bibliothèque de la boucle a TOUTES les images, on n'en change que pour une autre qui a
++			// plus d'IMAGES (pas de formes) à la bonne taille. Les formes « vont à toutes les tailles » : la boucle du
++			// doryphore peintre (FJC, Dory.0001..) prenait les masques 2 bits et zones de coloriage de « DORY peintre »
++			// (grandes taches noires et blanches au-dessus du chevalet)
++			const bool junior = g_director->getGameId() && !strcmp(g_director->getGameId(), "forestiajr");
++			auto sameBitmap = [](Cast *c, int id, Common::Point sz) {
++				CastMember *m = c ? c->getCastMember(id, true) : nullptr;
++				if (!m || m->_type != kCastBitmap || sz.x <= 0 || sz.y <= 0)
++					return false;
++				Common::Rect r = m->getInitialRect();
++				return ABS(r.width() - sz.x) <= 1 && ABS(r.height() - sz.y) <= 1;
++			};
++			int ownBm = 0;
++			for (uint k = 0; k < ids.size(); k++)
++				ownBm += sameBitmap(_cast, ids[k], sizes[k]) ? 1 : 0;
++			const bool keepOwn = junior && bestCount == (int)ids.size();
 +			if (bestSize < (int)ids.size()) {
 +				for (auto &it : *mv->getCasts()) {
-+					int sz = 0, count = 0;
++					int sz = 0, count = 0, bm = 0;
 +					for (uint k = 0; k < ids.size(); k++) {
 +						sz += sameSize(it._value, ids[k], sizes[k]) ? 1 : 0;
 +						count += usable(it._value, ids[k]) ? 1 : 0;
++						bm += (keepOwn && sameBitmap(it._value, ids[k], sizes[k])) ? 1 : 0;
 +					}
++					if (keepOwn && bm <= ownBm)
++						continue;
 +					if (sz > bestSize || (sz == bestSize && count > bestCount)) {
 +						bestSize = sz;
 +						bestCount = count;
@@ -2376,12 +2538,17 @@ index 3b700f6a6f..5fe69caf4b 100644
 +				int lib = best;
 +				// image de la bonne taille d'abord (bille du labyrinthe de Junior : « 25 » de la mauvaise bibliothèque
 +				// était une autre image), puis n'importe quelle image utilisable
++				// Forestia Junior : quand la bibliothèque choisie a une image utilisable sous ce numéro, une autre ne la
++				// remplace que par une IMAGE de la bonne taille (pas une forme, qui « va » à toutes les tailles)
++				Cast *bestCast = mv ? mv->getCasts()->getValOrDefault(best, nullptr) : nullptr;
++				const bool strict = g_director->getGameId() && !strcmp(g_director->getGameId(), "forestiajr") &&
++					usable(bestCast, sp->_castId.member);
 +				auto sizeOk = [&](Cast *c) {
 +					CastMember *m = c ? c->getCastMember(sp->_castId.member, true) : nullptr;
 +					if (!m || (m->_type != kCastBitmap && m->_type != kCastShape) || sp->_width <= 0 || sp->_height <= 0)
 +						return false;
 +					if (m->_type == kCastShape)
-+						return true;
++						return !strict || c == bestCast;
 +					Common::Rect r = m->getInitialRect();
 +					return ABS(r.width() - sp->_width) <= 1 && ABS(r.height() - sp->_height) <= 1;
 +				};
@@ -4726,7 +4893,7 @@ index 82b393d4d0..f277fdbf57 100644
  			ms = new MacShape(*old.ms);
  		} else {
 diff --git a/engines/director/events.cpp b/engines/director/events.cpp
-index f843756913..8bd50e5ea8 100644
+index f843756913..793edffc90 100644
 --- a/engines/director/events.cpp
 +++ b/engines/director/events.cpp
 @@ -22,6 +22,7 @@
@@ -4947,7 +5114,7 @@ index f843756913..8bd50e5ea8 100644
  			LEvent ev = kEventMouseUp;
  			// In D5 and up, right mouse clicks don't trigger the mouseUp handler.
  			// They are caught by the rightMouseUp handler only.
-@@ -323,7 +486,46 @@ bool Movie::processSysEvent(Common::Event &event) {
+@@ -323,7 +486,65 @@ bool Movie::processSysEvent(Common::Event &event) {
  				}
  			}
  
@@ -4988,14 +5155,33 @@ index f843756913..8bd50e5ea8 100644
 +				uint16 under = sc->getActiveSpriteIDFromPos(pos);
 +				if (!(under && under != s_sondeDownSpriteId && mouseUpKind(under) == 2) && mouseUpKind(s_sondeDownSpriteId) > 0)
 +					upTarget = s_sondeDownSpriteId;
++				// Forestia Junior : un TOUCHER (relâché sur place) sur un objet à prendre (fruit de la libellule, goutte de
++				// l'abeille...) change le curseur-sprite 110 en objet porté, qui porte un mouseUp « lâcher ». Le curseur étant
++				// sous le doigt, le relâchement du même toucher le lâchait aussitôt (« relache »). Director rend ce
++				// relâchement au sprite appuyé, toujours sous le pointeur : on fait pareil. Un vrai glisser garde la dépose.
++				if (!upTarget && under == 110 && s_sondeDownSpriteId != 110 && g_director->getGameId() &&
++						!strcmp(g_director->getGameId(), "forestiajr") && ABS(pos.x - _lastClickPos.x) <= 8 && ABS(pos.y - _lastClickPos.y) <= 8) {
++					Channel *dch = sc->getChannelById(s_sondeDownSpriteId);
++					// seulement un curseur « objet porté » (mouseUp sans mouseDown : fruit, goutte) ; pas les flèches du
++					// labyrinthe (C_N... : mouseDown avance, mouseUp arrête)
++					Channel *cur = sc->getChannelById(110);
++					ScriptContext *cctx = (cur && cur->_sprite) ? getScriptContext(kCastScript, cur->_sprite->_castId) : nullptr;
++					bool carried = cctx && cctx->_eventHandlers.contains(kEventMouseUp) && !cctx->_eventHandlers.contains(kEventMouseDown);
++					if (carried && dch && dch->_sprite && dch->getBbox().contains(pos)) {
++						debugC(1, kDebugEvents, "Forestia Junior : toucher sur le sprite %d, relâchement rendu à lui (pas au curseur 110)", s_sondeDownSpriteId);
++						upTarget = s_sondeDownSpriteId;
++						_junTapUpToDown = true;
++					}
++				}
 +			}
 +			s_sondeDownSpriteId = 0;
 +
 +			result = processInputEvent(ev, upTarget, pos);
++			_junTapUpToDown = false;
  
  			// D5 has special behavior here
  			if (g_director->getVersion() >= 500 && g_director->getVersion() < 600) {
-@@ -338,6 +540,7 @@ bool Movie::processSysEvent(Common::Event &event) {
+@@ -338,6 +559,7 @@ bool Movie::processSysEvent(Common::Event &event) {
  	case Common::EVENT_KEYDOWN:
  		_vm->_keyCode = _vm->_KeyCodes.contains(event.kbd.keycode) ? _vm->_KeyCodes[event.kbd.keycode] : 0;
  		_vm->_key = event.kbd.ascii;
@@ -5003,7 +5189,7 @@ index f843756913..8bd50e5ea8 100644
  		// While most non-letter keys don't affect "the keyPress", there
  		// are some that do and (sadly) we have to account for that.
  		switch (event.kbd.keycode) {
-@@ -380,6 +583,7 @@ bool Movie::processSysEvent(Common::Event &event) {
+@@ -380,6 +602,7 @@ bool Movie::processSysEvent(Common::Event &event) {
  	case Common::EVENT_KEYUP:
  		result = processInputEvent(kEventKeyUp, sc->getSpriteIDOfActiveWidget());
  		_vm->_keyFlags = event.kbd.flags;
@@ -6419,7 +6605,7 @@ index 30779047fd..7454de14e1 100644
  void cb_v4theentitynamepush();
  void cb_v4theentityassign();
 diff --git a/engines/director/lingo/lingo-events.cpp b/engines/director/lingo/lingo-events.cpp
-index f58d77664a..2a998eaa8d 100644
+index f58d77664a..6da3ff244c 100644
 --- a/engines/director/lingo/lingo-events.cpp
 +++ b/engines/director/lingo/lingo-events.cpp
 @@ -277,6 +277,14 @@ void Movie::resolveScriptEvent(LingoEvent &event) {
@@ -6443,7 +6629,7 @@ index f58d77664a..2a998eaa8d 100644
  			ScriptContext *script = getScriptContext(kCastScript, targetCast);
 +			// D6 : membre appuyé sans relâchement ; on prend celui du sprite sous le doigt (Forestia, puzzle des
 +			// champignons : l'image glissée sous le doigt porte le mouseUp qui pose le champignon)
-+			if ((event.event == kEventMouseUp) && _vm->gameIsForestia() && _vm->getVersion() >= 600 && _vm->getVersion() < 700 && event.channelId &&
++			if ((event.event == kEventMouseUp) && _vm->gameIsForestia() && _vm->getVersion() >= 600 && _vm->getVersion() < 700 && event.channelId && !_junTapUpToDown &&
 +					!(script && script->_eventHandlers.contains(event.event))) {
 +				Sprite *under = _score->getSpriteById(event.channelId);
 +				if (under) {
@@ -9068,10 +9254,27 @@ index d80362d951..0d8d2d82f6 100644
  	struct {
  		LingoExecState _state = kRunning;
 diff --git a/engines/director/lingo/xlibs/p/printomatic.cpp b/engines/director/lingo/xlibs/p/printomatic.cpp
-index eefff09417..2cc78ea0f2 100644
+index eefff09417..d5fc2e41c4 100644
 --- a/engines/director/lingo/xlibs/p/printomatic.cpp
 +++ b/engines/director/lingo/xlibs/p/printomatic.cpp
-@@ -198,6 +198,7 @@ const XlibFileDesc PrintOMaticXObj::fileNames[] = {
+@@ -26,6 +26,16 @@
+ #include "director/lingo/lingo-object.h"
+ #include "director/lingo/lingo-utils.h"
+ #include "director/lingo/xlibs/p/printomatic.h"
++#ifdef IPHONE
++#include "common/config-manager.h"
++#include "common/savefile.h"
++#include "graphics/paletteman.h"
++#include "image/bmp.h"
++#include "director/cast.h"
++#include "director/movie.h"
++#include "director/picture.h"
++#include "director/castmember/bitmap.h"
++#endif
+ 
+ /**************************************************
+  *
+@@ -198,6 +208,7 @@ const XlibFileDesc PrintOMaticXObj::fileNames[] = {
  	{ "PrintOMatic",   nullptr },
  	{ "PMATIC",   nullptr },
  	{ "POMLITE",   nullptr },
@@ -9079,6 +9282,134 @@ index eefff09417..2cc78ea0f2 100644
  	{ nullptr,        nullptr },
  };
  
+@@ -227,7 +238,7 @@ static MethodProto xlibMethods[] = {
+ 	{ "setText",				PrintOMaticXObj::m_setText,		 0, 0,	400 },
+ 	{ "appendText",				PrintOMaticXObj::m_appendText,		 0, 0,	400 },
+ 	{ "appendTextFile",				PrintOMaticXObj::m_appendTextFile,		 0, 0,	400 },
+-	{ "append",				PrintOMaticXObj::m_appendText,		 0, 0,	500 },
++	{ "append",				PrintOMaticXObj::m_append,		 0, 0,	500 },	// Forestia Junior : image de l'imagier
+ 	{ "appendFile",				PrintOMaticXObj::m_appendTextFile,		 0, 0,	500 },
+ 	{ "appendTextResource",				PrintOMaticXObj::m_appendTextResource,		 0, 0,	400 },
+ 	{ "newFrame",				PrintOMaticXObj::m_newFrame,		 2, 2,	500 },
+@@ -275,6 +286,7 @@ static MethodProto xlibMethods[] = {
+ };
+ 
+ static BuiltinProto xlibBuiltins[] = {
++	{ "printStage",			PrintOMaticXObj::m_printStage,	0, 0, 400, HBLTIN },	// Print-O-Matic Lite (peinture de Forestia Junior)
+ 
+ 	{ nullptr, nullptr, 0, 0, 0, VOIDSYM }
+ };
+@@ -370,13 +382,95 @@ XOBJSTUB(PrintOMaticXObj::m_ePSFile, 0)
+ XOBJSTUB(PrintOMaticXObj::m_setLandscapeMode, 0)
+ XOBJSTUBNR(PrintOMaticXObj::m_setDocumentName)
+ XOBJSTUB(PrintOMaticXObj::m_doPageSetup, 0)
+-XOBJSTUB(PrintOMaticXObj::m_doJobSetup, 0)
++// Forestia Junior (iPhone / iPad) : l'impression ouvre la fenêtre d'impression / partage d'iOS (iOS7_albumPrint, par la clé
++// passagère « album_print » lue par iOSGraphicsManager::updateScreen) avec une image BMP écrite dans le dossier des
++// sauvegardes. Ailleurs (version Mac), rien ne change : doJobSetup répond 0 (« annulé ») et rien n'est écrit.
++#ifdef IPHONE
++static CastMemberID s_pomMember;
++
++static void pomShowImage(const Graphics::Surface &src, const byte *pal, uint palCount) {
++	Graphics::Surface *rgb = src.convertTo(Graphics::PixelFormat::createFormatBGR24(), src.format.bytesPerPixel == 1 ? pal : nullptr, palCount);
++	if (!rgb)
++		return;
++	static const char *name = "forestia-impression.bmp";
++	Common::OutSaveFile *out = g_system->getSavefileManager()->openForSaving(name, false);
++	bool ok = false;
++	if (out) {
++		ok = Image::writeBMP(*out, *rgb);
++		out->finalize();
++		ok = ok && !out->err();
++		delete out;
++	}
++	rgb->free();
++	delete rgb;
++	if (ok)
++		ConfMan.set("album_print", name, Common::ConfigManager::kTransientDomain);
++	else
++		warning("PrintOMatic: image d'impression non écrite");
++}
++#endif
++
++void PrintOMaticXObj::m_append(int nargs) {
++#ifdef IPHONE
++	for (int i = 0; i < nargs; i++) {
++		Datum d = g_lingo->pop();
++		if (d.type == CASTREF)
++			s_pomMember = d.asMemberID();
++	}
++	g_lingo->push(Datum(0));
++#else
++	m_appendText(nargs);
++#endif
++}
++
++void PrintOMaticXObj::m_doJobSetup(int nargs) {
++	g_lingo->dropStack(nargs);
++#ifdef IPHONE
++	g_lingo->push(Datum(1));	// réglages « acceptés » : le jeu appelle print(doc)
++#else
++	g_lingo->push(Datum(0));
++#endif
++}
++
++void PrintOMaticXObj::m_print(int nargs) {
++	g_lingo->dropStack(nargs);
++#ifdef IPHONE
++	Movie *movie = g_director->getCurrentMovie();
++	CastMember *m = (movie && s_pomMember.member > 0) ? movie->getCastMember(s_pomMember) : nullptr;
++	s_pomMember = CastMemberID();
++	if (!m || m->_type != kCastBitmap)
++		return;
++	if (!m->isLoaded())
++		m->load();
++	BitmapCastMember *bm = (BitmapCastMember *)m;
++	if (!bm->_picture || !bm->_picture->_surface.getPixels())
++		return;
++	if (bm->_picture->_paletteColors > 0)
++		pomShowImage(bm->_picture->_surface, bm->_picture->_palette, bm->_picture->_paletteColors);
++	else
++		pomShowImage(bm->_picture->_surface, g_director->getPalette(), g_director->getPaletteColorCount());
++#endif
++}
++
++// printStage() : la scène telle qu'elle est affichée (la peinture cache ses outils et appelle updateStage juste avant)
++void PrintOMaticXObj::m_printStage(int nargs) {
++	g_lingo->dropStack(nargs);
++#ifdef IPHONE
++	Graphics::Surface *scr = g_system->lockScreen();
++	if (scr) {
++		byte pal[768];
++		if (scr->format.bytesPerPixel == 1)
++			g_system->getPaletteManager()->grabPalette(pal, 0, 256);
++		pomShowImage(*scr, pal, 256);
++		g_system->unlockScreen();
++	}
++#endif
++}
+ XOBJSTUBNR(PrintOMaticXObj::m_setProgressMsg)
+ XOBJSTUB(PrintOMaticXObj::m_setProgressPict, 0)
+ XOBJSTUBNR(PrintOMaticXObj::m_setProgressLoc)
+ XOBJSTUB(PrintOMaticXObj::m_printPreview, 0)
+ XOBJSTUB(PrintOMaticXObj::m_printPicts, 0)
+-XOBJSTUBNR(PrintOMaticXObj::m_print)
+ XOBJSTUB(PrintOMaticXObj::m_savePageSetup, 0)
+ XOBJSTUB(PrintOMaticXObj::m_getPageSetup, 0)
+ XOBJSTUBNR(PrintOMaticXObj::m_hideMessages)
+diff --git a/engines/director/lingo/xlibs/p/printomatic.h b/engines/director/lingo/xlibs/p/printomatic.h
+index b00b11dbf9..1163eeeff7 100644
+--- a/engines/director/lingo/xlibs/p/printomatic.h
++++ b/engines/director/lingo/xlibs/p/printomatic.h
+@@ -63,6 +63,8 @@ void m_setTextLineSpacing(int nargs);
+ void m_textBox(int nargs);
+ void m_setText(int nargs);
+ void m_appendText(int nargs);
++void m_append(int nargs);	// Forestia Junior
++void m_printStage(int nargs);	// Forestia Junior
+ void m_appendTextFile(int nargs);
+ void m_appendTextResource(int nargs);
+ void m_newFrame(int nargs);
 diff --git a/engines/director/lingo/xlibs/q/qtsupport.cpp b/engines/director/lingo/xlibs/q/qtsupport.cpp
 index b3cf458428..ba2a9a7d2a 100644
 --- a/engines/director/lingo/xlibs/q/qtsupport.cpp
@@ -11211,7 +11542,7 @@ index f3d966f10c..48dc0b8c35 100644
  	if (_casts.contains(castLib)) {
  		CastMember *member = _casts.getVal(castLib)->getCastMemberByNameAndType(name, type);
 diff --git a/engines/director/movie.h b/engines/director/movie.h
-index a4d13e9e76..700ed238b2 100644
+index a4d13e9e76..b377acac1e 100644
 --- a/engines/director/movie.h
 +++ b/engines/director/movie.h
 @@ -114,6 +114,9 @@ public:
@@ -11241,6 +11572,14 @@ index a4d13e9e76..700ed238b2 100644
  
  	// lingo/lingo-events.cpp
  	void setPrimaryEventHandler(LEvent event, const Common::String &code);
+@@ -163,6 +169,7 @@ public:
+ 	uint16 _currentHoveredSpriteId;
+ 	uint _currentSpriteNum;
+ 	CastMemberID _currentMouseDownCastID;
++	bool _junTapUpToDown = false;	// Forestia Junior : relâchement d'un toucher rendu au sprite appuyé (pas au membre sous le doigt)
+ 	CastMemberID _currentMouseDownSpriteScriptID;
+ 	bool _currentMouseDownSpriteImmediate;
+ 	CastMemberID _currentKeyDownCastID;
 diff --git a/engines/director/score.cpp b/engines/director/score.cpp
 index f804086350..ab1653d0df 100644
 --- a/engines/director/score.cpp
