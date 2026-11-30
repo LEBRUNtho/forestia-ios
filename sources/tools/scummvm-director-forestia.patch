@@ -405,10 +405,10 @@ index c48cf231e6..5dc2291074 100644
  	if (_restoreState)
  		[_view restoreApplicationState];
 diff --git a/backends/platform/ios7/ios7_common.h b/backends/platform/ios7/ios7_common.h
-index edc2c54420..eeebcf56fb 100644
+index edc2c54420..8a7071d105 100644
 --- a/backends/platform/ios7/ios7_common.h
 +++ b/backends/platform/ios7/ios7_common.h
-@@ -48,7 +48,11 @@ enum InputEvent {
+@@ -48,7 +48,12 @@ enum InputEvent {
  	kInputJoystickButtonDown,
  	kInputJoystickButtonUp,
  	kInputScreenChanged,
@@ -417,11 +417,12 @@ index edc2c54420..eeebcf56fb 100644
 +	kInputTouchEnded,	// Sonde Album : doigt levé
 +	kInputAlbumTool,	// Sonde Album : bouton de la barre d'outils (bandes latérales)
 +	kInputAlbumTab,	// Sonde Album : bouton du menu des marque-pages
-+	kInputAlbumLayout	// Sonde Album : lignes du jeu à afficher pour que les noms des marque-pages tiennent
++	kInputAlbumLayout,	// Sonde Album : lignes du jeu à afficher pour que les noms des marque-pages tiennent
++	kInputAlbumScreenSave	// Sonde Album (iPhone Duo) : pliage / dépliage : sauvegarde de la partie, sans gel ni silence
  };
  
  enum ScreenOrientation {
-@@ -108,5 +112,13 @@ Common::String iOS7_getDocumentsDir();
+@@ -108,5 +113,13 @@ Common::String iOS7_getDocumentsDir();
  Common::String iOS7_getAppBundleDir();
  TouchMode iOS7_getCurrentTouchMode();
  void iOS7_setSafeAreaInsets(int l, int r, int t, int b);
@@ -436,7 +437,7 @@ index edc2c54420..eeebcf56fb 100644
  
  #endif
 diff --git a/backends/platform/ios7/ios7_keyboard.mm b/backends/platform/ios7/ios7_keyboard.mm
-index d038b4a76f..624943bdba 100644
+index d038b4a76f..bc5fdf6b01 100644
 --- a/backends/platform/ios7/ios7_keyboard.mm
 +++ b/backends/platform/ios7/ios7_keyboard.mm
 @@ -24,6 +24,13 @@
@@ -453,6 +454,15 @@ index d038b4a76f..624943bdba 100644
  #endif
  
  @interface UITextInputTraits
+@@ -251,7 +258,7 @@ -(void)tabBar:(UITabBar *)tabBar didSelectItem:(UITabBarItem *)item {
+ 
+ - (void)attachAccessoryView {
+ 	// We need at least a width of 1024 pt for the toolbar. If we add more buttons this may need to be increased.
+-	toolbar.frame = CGRectMake(0, 0, MAX(CGFloat(1024), [[UIScreen mainScreen] bounds].size.width), toolbar.frame.size.height);
++	toolbar.frame = CGRectMake(0, 0, MAX(CGFloat(1024), (self.window ? self.window.bounds : [[UIScreen mainScreen] bounds]).size.width), toolbar.frame.size.height);
+ 	toolbar.bounds = toolbar.frame;
+ 	toolbar.selectedItem = nil;
+ 	self.inputAccessoryView = toolbar;
 @@ -628,6 +635,8 @@ - (void) switchKeyboardLayout {
  @implementation SoftKeyboard {
  	BOOL _keyboardVisible;
@@ -462,7 +472,14 @@ index d038b4a76f..624943bdba 100644
  }
  
  #if TARGET_OS_IOS
-@@ -639,24 +648,59 @@ - (void)resizeParentFrame:(NSNotification*)notification keyboardDidShow:(BOOL)di
+@@ -636,27 +645,66 @@ - (void)resizeParentFrame:(NSNotification*)notification keyboardDidShow:(BOOL)di
+ 	NSDictionary* userInfo = [notification userInfo];
+ 	CGRect keyboardFrame = [[userInfo objectForKey:UIKeyboardFrameEndUserInfoKey] CGRectValue];
+ 	keyboardFrame = [self.superview convertRect:keyboardFrame fromView:nil];
++	// Sonde Album (passe 11) : au simulateur démarré sans fenêtre, l'appareil reste en portrait et le clavier s'affiche
++	// en portrait par-dessus l'app en paysage (cadre {{0,1158},{756,302}} qui ne croise pas la vue) : artefact du
++	// simulateur, pas d'un iPad tenu en paysage ; essayer d'autres espaces de coordonnées y décalait l'image du jeu hors
++	// de l'écran (essai du 30/11, retiré)
  
  	// Base the new frame size on the current parent frame size
  	CGRect newFrame = self.superview.frame;
@@ -538,7 +555,7 @@ index d038b4a76f..624943bdba 100644
  	// Resize with a fancy animation
  	NSNumber *rate = notification.userInfo[UIKeyboardAnimationDurationUserInfoKey];
  	[UIView animateWithDuration:rate.floatValue animations:^{
-@@ -744,9 +788,12 @@ - (id)initWithFrame:(CGRect)frame {
+@@ -744,9 +792,12 @@ - (id)initWithFrame:(CGRect)frame {
  	if (@available(iOS 14.0, tvOS 14.0, *)) {
  		// If already connected to a HW keyboard, start
  		// monitoring key presses
@@ -551,18 +568,59 @@ index d038b4a76f..624943bdba 100644
  	}
  #endif
  	return self;
-@@ -811,8 +858,10 @@ - (void)showKeyboard {
- - (void)hideKeyboard {
+@@ -794,6 +845,13 @@ - (void)handleMainMenuKey {
+ }
+ 
+ - (void)showKeyboard {
++	// Sonde Album (passe 11) : sortir du mode « touches seules » de hideKeyboard (vue de saisie vide) : le vrai clavier
++	// logiciel doit pouvoir reparaître
++	if (inputView.inputView != nil) {
++		inputView.inputView = nil;
++		if ([inputView isFirstResponder])
++			[inputView reloadInputViews];
++	}
  #ifdef __IPHONE_14_0
  	if (@available(iOS 14.0, tvOS 14.0, *)) {
-+		// Sonde Album : si le clavier logiciel est réellement à l'écran (vue réduite de plus de 100 pt), le fermer
-+		// même quand un clavier physique est signalé (cas du simulateur, ou clavier Bluetooth + clavier affiché)
  		if ([inputView isFirstResponder] &&
+@@ -809,21 +867,30 @@ - (void)showKeyboard {
+ }
+ 
+ - (void)hideKeyboard {
++	// Sonde Album (passe 11) : une fermeture demandée (fin de la saisie du nom, retour au lanceur, arrière-plan) ferme
++	// TOUJOURS le clavier à l'écran, clavier matériel branché ou non (avant : avec un clavier matériel signalé, rien
++	// n'était fermé et le clavier logiciel restait par-dessus le jeu, vu au simulateur iPad). Avec un clavier matériel
++	// (Magic Keyboard), le champ de saisie redevient aussitôt « premier répondeur » avec une vue de saisie VIDE : aucun
++	// clavier à l'écran, mais les touches du clavier matériel (flèches de la sirène...) arrivent toujours au jeu
++	[inputView endEditing:YES];
+ #ifdef __IPHONE_14_0
+ 	if (@available(iOS 14.0, tvOS 14.0, *)) {
+-		if ([inputView isFirstResponder] &&
 -			GCKeyboard.coalescedKeyboard != nil) {
-+			GCKeyboard.coalescedKeyboard != nil && _inputAccessoryHeight < 100 && !_sondeSoftVisible) {
- 			if (!ConfMan.getBool("keyboard_fn_bar")) {
- 				[inputView detachAccessoryView];
- 			}
+-			if (!ConfMan.getBool("keyboard_fn_bar")) {
+-				[inputView detachAccessoryView];
+-			}
+-			return;
++		if (GCKeyboard.coalescedKeyboard != nil) {
++			[inputView detachAccessoryView];
++			if (inputView.inputView == nil)
++				inputView.inputView = [[[UIView alloc] initWithFrame:CGRectZero] autorelease];
++#if TARGET_OS_IOS
++			inputView.inputAssistantItem.leadingBarButtonGroups = @[];
++			inputView.inputAssistantItem.trailingBarButtonGroups = @[];
++#endif
++			[inputView becomeFirstResponder];
+ 		}
+ 	}
+ #endif
+-	[inputView endEditing:YES];
+ }
+ 
+ - (BOOL)isKeyboardShown {
+-	return [inputView isFirstResponder];
++	// Sonde Album (passe 11) : vue de saisie vide (touches du clavier matériel seules) = pas de clavier à l'écran
++	return [inputView isFirstResponder] && inputView.inputView == nil;
+ }
+ @end
 diff --git a/backends/platform/ios7/ios7_mouse_controller.mm b/backends/platform/ios7/ios7_mouse_controller.mm
 index cf35a2e637..57523dec4e 100644
 --- a/backends/platform/ios7/ios7_mouse_controller.mm
@@ -581,10 +639,10 @@ index cf35a2e637..57523dec4e 100644
  	_mouse.mouseInput.mouseMovedHandler = ^(GCMouseInput * _Nonnull mouse, float deltaX, float deltaY) {
  		CGFloat scaledDeltaX = deltaX * [[self view] contentScaleFactor] + _dxReminder;
 diff --git a/backends/platform/ios7/ios7_options.mm b/backends/platform/ios7/ios7_options.mm
-index f2b987b1ca..5684d9187d 100644
+index f2b987b1ca..c6c01ce22b 100644
 --- a/backends/platform/ios7/ios7_options.mm
 +++ b/backends/platform/ios7/ios7_options.mm
-@@ -513,20 +513,40 @@
+@@ -513,20 +513,41 @@
  	ConfMan.registerDefault("gamepad_controller_minimal_layout", false);
  
  	ConfMan.registerDefault("touch_mode_menus", "direct");
@@ -618,6 +676,7 @@ index f2b987b1ca..5684d9187d 100644
 +	ConfMan.registerDefault("scale_factor", 2);
 +	ConfMan.registerDefault("album_touch_snap", 28);	// Sonde Album : tolérance de clic (pixels du jeu)
 +	ConfMan.registerDefault("album_hide_cursor", true);	// Sonde Album : pas de curseur au doigt
++	ConfMan.registerDefault("album_hide_pointer_sprite", true);	// Forestia Junior : curseur-sprite « main/flèche » non dessiné
 +	ConfMan.registerDefault("enable_unsupported_game_warning", false);	// Sonde Album : moteur Director « instable », pas d'avertissement
 +	// Sonde Album : pages recadrées + barre d'outils dans les bandes latérales (iPhone seulement : l'iPad, presque 4:3,
 +	// n'a pas de place sur les côtés)
@@ -633,10 +692,10 @@ index f2b987b1ca..5684d9187d 100644
  }
  
 diff --git a/backends/platform/ios7/ios7_osys_events.cpp b/backends/platform/ios7/ios7_osys_events.cpp
-index 6263d2014a..4812117f8d 100644
+index 6263d2014a..6d70a017a1 100644
 --- a/backends/platform/ios7/ios7_osys_events.cpp
 +++ b/backends/platform/ios7/ios7_osys_events.cpp
-@@ -25,8 +25,10 @@
+@@ -25,22 +25,73 @@
  #include "gui/message.h"
  #include "common/translation.h"
  #include "common/config-manager.h"
@@ -646,8 +705,10 @@ index 6263d2014a..4812117f8d 100644
 +#include <TargetConditionals.h>	// Sonde Album
  
  static const int kQueuedInputEventDelay = 50;
++uint32 iOS7_albumAQCallbackCount();	// Sonde Album (ios7_osys_sound.cpp)
  
-@@ -35,12 +37,48 @@ bool OSystem_iOS7::pollEvent(Common::Event &event) {
+ bool OSystem_iOS7::pollEvent(Common::Event &event) {
+ 	//printf("pollEvent()\n");
  
  	long curTime = getMillis();
  
@@ -661,6 +722,7 @@ index 6263d2014a..4812117f8d 100644
 +			_mixer->pauseAll(false);
 +		}
 +	}
++	albumAudioWatchdog((uint32)curTime);	// Sonde Album
 +
  	if (_queuedInputEvent.type != Common::EVENT_INVALID && curTime >= _queuedEventTime) {
  		event = _queuedInputEvent;
@@ -672,8 +734,14 @@ index 6263d2014a..4812117f8d 100644
 +	// Sonde Album : doigt simulé (télécommande « itouch L x y », coordonnées du jeu) injecté dans la file de la vue, donc
 +	// traité exactement comme un vrai toucher. L = B début, M glisser, E fin, T tapotement, K n = bouton d'outil n.
 +	if (ConfMan.hasKey("album_fake_touch", Common::ConfigManager::kTransientDomain)) {
-+		const Common::String f = ConfMan.get("album_fake_touch", Common::ConfigManager::kTransientDomain);
++		Common::String f = ConfMan.get("album_fake_touch", Common::ConfigManager::kTransientDomain);
 +		ConfMan.removeKey("album_fake_touch", Common::ConfigManager::kTransientDomain);
++		// file d'attente « a|b|c » (télécommande) : un geste par appel, le reste attend
++		const char *bar = strchr(f.c_str(), '|');
++		if (bar) {
++			ConfMan.set("album_fake_touch", Common::String(bar + 1), Common::ConfigManager::kTransientDomain);
++			f = Common::String(f.c_str(), bar);
++		}
 +		if (!f.empty()) {
 +			const char *p = f.c_str() + 1;
 +			const int gx = atoi(p);
@@ -685,8 +753,13 @@ index 6263d2014a..4812117f8d 100644
 +			case 'M': iOS7_sondeInjectEvent(kInputTouchMoved, w.x, w.y); break;
 +			case 'E': iOS7_sondeInjectEvent(kInputTouchEnded, w.x, w.y); break;
 +			case 'T': iOS7_sondeInjectEvent(kInputTap, kUIViewTapSingle, 1); break;
-+			case 'K': iOS7_sondeInjectEvent(kInputAlbumTool, gx, 0); break;
++			case 'K': iOS7_sondeInjectEvent(kInputAlbumTool, gx, gy); break;	// « K n [0|1|2] » : appui simple, posé, levé
 +			case 'P': iOS7_sondeInjectEvent(kInputAlbumTab, gx, 0); break;
++			// S = file audio arrêtée comme par une interruption iOS (appel, Siri, autre app), W n = chien de garde coupé (n=1) ou non
++			case 'S': AudioQueueStop(s_AudioQueue.queue, true); printf("Sonde Album: file audio arrêtée (simulation)\n"); break;
++			case 'W': _albumWatchdogOff = (gx != 0); break;
++			// A = état de la file audio (rappels de la file depuis le lancement : un nombre qui grandit = son qui sort)
++			case 'A': printf("Sonde Album: file audio rappels %u\n", iOS7_albumAQCallbackCount()); break;
 +			default: break;
 +			}
 +		}
@@ -696,7 +769,7 @@ index 6263d2014a..4812117f8d 100644
  	InternalEvent internalEvent;
  
  	if (iOS7_fetchEvent(&internalEvent)) {
-@@ -80,10 +118,33 @@ bool OSystem_iOS7::pollEvent(Common::Event &event) {
+@@ -80,10 +131,44 @@ bool OSystem_iOS7::pollEvent(Common::Event &event) {
  			return false;
  
  		case kInputApplicationSuspended:
@@ -721,6 +794,17 @@ index 6263d2014a..4812117f8d 100644
  			handleEvent_applicationSuspended();
  			return false;
  
++		case kInputAlbumScreenSave:
++			// Sonde Album (iPhone Duo) : même sauvegarde que quand on quitte l'app ('ALSV'), mais le jeu continue
++			// (son, image) sur l'autre écran
++			if (g_engine && ConfMan.hasKey("album_save_on_suspend", Common::ConfigManager::kTransientDomain) && ConfMan.getBool("album_save_on_suspend", Common::ConfigManager::kTransientDomain)) {
++				event.type = Common::EVENT_MOUSEMOVE;
++				event.mouse = getEventManager()->getMousePos();
++				event.customType = 0x414C5356;	// 'ALSV'
++				return true;
++			}
++			return false;
++
  		case kInputApplicationResumed:
 +			_sondeSuspendAt = 0;	// revenu avant le gel différé : rien à geler
 +			if (_sondeMixerPaused) {
@@ -730,7 +814,7 @@ index 6263d2014a..4812117f8d 100644
  			handleEvent_applicationResumed();
  			return false;
  
-@@ -150,6 +211,32 @@ bool OSystem_iOS7::pollEvent(Common::Event &event) {
+@@ -150,6 +235,32 @@ bool OSystem_iOS7::pollEvent(Common::Event &event) {
  			handleEvent_touchModeChanged();
  			break;
  
@@ -763,7 +847,7 @@ index 6263d2014a..4812117f8d 100644
  		default:
  			break;
  		}
-@@ -166,11 +253,28 @@ bool OSystem_iOS7::handleEvent_touchBegan(Common::Event &event, int x, int y) {
+@@ -166,11 +277,28 @@ bool OSystem_iOS7::handleEvent_touchBegan(Common::Event &event, int x, int y) {
  	if (_currentTouchMode == kTouchModeDirect) {
  		Common::Point mouse(x, y);
  		dynamic_cast<iOSGraphicsManager *>(_graphicsManager)->notifyMousePosition(mouse);
@@ -793,7 +877,7 @@ index 6263d2014a..4812117f8d 100644
  	int deltaX = _lastPadX - x;
  	int deltaY = _lastPadY - y;
 diff --git a/backends/platform/ios7/ios7_osys_main.cpp b/backends/platform/ios7/ios7_osys_main.cpp
-index c09fc56eff..f5bf0a2f7b 100644
+index c09fc56eff..603696c281 100644
 --- a/backends/platform/ios7/ios7_osys_main.cpp
 +++ b/backends/platform/ios7/ios7_osys_main.cpp
 @@ -242,7 +242,7 @@ void OSystem_iOS7::suspendLoop() {
@@ -805,8 +889,20 @@ index c09fc56eff..f5bf0a2f7b 100644
  	}
  
  	startSoundsystem();
+@@ -371,6 +371,11 @@ Common::MutexInternal *OSystem_iOS7::createMutex() {
+ void OSystem_iOS7::quit() {
+ }
+ 
++// Sonde Album : le jeu s'est terminé par son bouton Quitter : l'app se ferme (voir base/main.cpp)
++void iOS7_albumExitApp() {
++	exit(0);
++}
++
+ void OSystem_iOS7::getTimeAndDate(TimeDate &td, bool skipRecord) const {
+ 	time_t curTime = time(0);
+ 	struct tm t = *localtime(&curTime);
 diff --git a/backends/platform/ios7/ios7_osys_main.h b/backends/platform/ios7/ios7_osys_main.h
-index da33e2ef0a..9b3465a9f7 100644
+index da33e2ef0a..0db004e86f 100644
 --- a/backends/platform/ios7/ios7_osys_main.h
 +++ b/backends/platform/ios7/ios7_osys_main.h
 @@ -64,6 +64,11 @@ protected:
@@ -821,7 +917,18 @@ index da33e2ef0a..9b3465a9f7 100644
  	Common::Event _queuedInputEvent;
  	TouchMode _currentTouchMode;
  	int _lastPadX;
-@@ -190,6 +195,7 @@ protected:
+@@ -140,6 +145,10 @@ public:
+ 
+ 	void startSoundsystem();
+ 	void stopSoundsystem();
++	// Sonde Album : file audio iOS arrêtée (interruption, relance ratée) = mixeur figé, donc sons et vidéos qui ne
++	// finissent jamais et jeu en attente : le mixeur est alors entraîné en silence au rythme réel, la file relancée
++	void albumAudioWatchdog(uint32 now);
++	bool _albumWatchdogOff = false;	// Sonde Album (simulateur) : chien de garde coupé, pour la démonstration
+ 
+ 	Common::Path getDefaultConfigFileName() override;
+ 
+@@ -190,6 +199,7 @@ protected:
  	void handleEvent_applicationClearState();
  
  	bool handleEvent_touchBegan(Common::Event &event, int x, int y);
@@ -829,8 +936,64 @@ index da33e2ef0a..9b3465a9f7 100644
  	bool handleEvent_touchMoved(Common::Event &event, int x, int y);
  
  	void handleEvent_mouseLeftButtonDown(Common::Event &event, int x, int y);
+diff --git a/backends/platform/ios7/ios7_osys_sound.cpp b/backends/platform/ios7/ios7_osys_sound.cpp
+index 65008b26f3..876f1db462 100644
+--- a/backends/platform/ios7/ios7_osys_sound.cpp
++++ b/backends/platform/ios7/ios7_osys_sound.cpp
+@@ -24,8 +24,51 @@
+ 
+ #include "backends/platform/ios7/ios7_osys_main.h"
+ 
++// Sonde Album : nombre d'appels de la file audio (écrit par son fil, lu par le chien de garde sur le fil du jeu)
++static volatile uint32 s_albumAQCallbacks = 0;
++uint32 iOS7_albumAQCallbackCount() { return s_albumAQCallbacks; }	// Sonde Album (télécommande du simulateur)
++
++void OSystem_iOS7::albumAudioWatchdog(uint32 now) {
++	static uint32 lastCount = 0, lastChange = 0, stallStart = 0, lastRestart = 0;
++	static uint64 mixedFrames = 0;
++	static bool stalled = false;
++	static byte silence[WAVE_BUFFER_SIZE * 4];
++	const uint32 count = s_albumAQCallbacks;
++	if (!_mixer || _albumWatchdogOff || count != lastCount || lastChange == 0) {
++		if (stalled && count != lastCount)
++			printf("Sonde Album: file audio repartie après %u ms\n", now - stallStart);
++		stalled = false;
++		lastCount = count;
++		lastChange = now;
++		return;
++	}
++	if (now - lastChange < 500)
++		return;
++	if (!stalled) {
++		stalled = true;
++		stallStart = lastRestart = now;
++		mixedFrames = 0;
++		printf("Sonde Album: file audio arrêtée, mixeur entraîné en silence\n");
++	}
++	// les sons avancent et finissent, leurs repères tombent, les vidéos calées sur le son avancent (sans bruit)
++	uint64 due = (uint64)(now - stallStart) * AUDIO_SAMPLE_RATE / 1000;
++	if (due > mixedFrames + AUDIO_SAMPLE_RATE)
++		mixedFrames = due - AUDIO_SAMPLE_RATE;	// rattrapage d'une seconde au plus
++	while (mixedFrames + WAVE_BUFFER_SIZE <= due) {
++		_mixer->mixCallback(silence, sizeof(silence));
++		mixedFrames += WAVE_BUFFER_SIZE;
++	}
++	if (now - lastRestart >= 2000) {
++		lastRestart = now;
++		stopSoundsystem();
++		startSoundsystem();
++		lastCount = s_albumAQCallbacks;	// les 3 tampons amorcés par startSoundsystem ne comptent pas
++	}
++}
++
+ void OSystem_iOS7::AQBufferCallback(void *in, AudioQueueRef inQ, AudioQueueBufferRef outQB) {
+ 	//printf("AQBufferCallback()\n");
++	s_albumAQCallbacks = s_albumAQCallbacks + 1;
+ 	if (s_AudioQueue.frameCount > 0 && s_soundCallback != NULL) {
+ 		outQB->mAudioDataByteSize = 4 * s_AudioQueue.frameCount;
+ 		s_soundCallback(s_soundParam, (byte *)outQB->mAudioData, outQB->mAudioDataByteSize);
 diff --git a/backends/platform/ios7/ios7_osys_video.mm b/backends/platform/ios7/ios7_osys_video.mm
-index b1d5a0dee2..83e1b668fd 100644
+index b1d5a0dee2..b118f3fc54 100644
 --- a/backends/platform/ios7/ios7_osys_video.mm
 +++ b/backends/platform/ios7/ios7_osys_video.mm
 @@ -23,6 +23,7 @@
@@ -874,16 +1037,26 @@ index b1d5a0dee2..83e1b668fd 100644
  			execute_on_main_thread(^ {
  				[[iOS7AppDelegate iPhoneView] hideKeyboard];
  			});
+@@ -295,6 +301,7 @@ static inline void execute_on_main_thread(void (^block)(void)) {
+ }
+ 
+ float OSystem_iOS7::getSystemHiDPIScreenFactor() const {
+-	return [[UIScreen mainScreen] scale];
++	// Sonde Album (iPhone Duo) : échelle de l'écran où se trouve la vue (mainScreen = écran extérieur même déplié)
++	return [[iOS7AppDelegate iPhoneView] contentScaleFactor];
+ }
+ 
 diff --git a/backends/platform/ios7/ios7_scene_delegate.mm b/backends/platform/ios7/ios7_scene_delegate.mm
-index 2f92bd0392..12d7898feb 100644
+index 2f92bd0392..a4abd98384 100644
 --- a/backends/platform/ios7/ios7_scene_delegate.mm
 +++ b/backends/platform/ios7/ios7_scene_delegate.mm
-@@ -19,10 +19,105 @@
+@@ -19,16 +19,114 @@
   *
   */
  
 +// Sonde Album : avant les en-têtes ScummVM (common/forbidden.h interdit FILE, utilisé par AudioToolbox)
 +#import <AVFoundation/AVFoundation.h>
++#import <QuartzCore/QuartzCore.h>
  #include "backends/platform/ios7/ios7_scene_delegate.h"
  #include "backends/platform/ios7/ios7_app_delegate.h"
  #include "backends/platform/ios7/ios7_video.h"
@@ -899,6 +1072,7 @@ index 2f92bd0392..12d7898feb 100644
 +static NSTimer *s_albumKeepAliveTimer = nil;	// plafond : au-delà, iOS peut endormir l'app (la sauvegarde auto prend le relais)
 +static id s_albumInterruptionObserver = nil;
 +static const NSTimeInterval kAlbumKeepAliveMax = 25 * 60;
++static CFTimeInterval s_albumSceneConnectTime = 0;	// Sonde Album (iPhone Duo) : pas de sauvegarde au tout premier changement d'écran
 +
 +static NSData *albumSilenceWav() {
 +	const uint32_t rate = 8000, samples = rate;	// 1 s, mono, 16 bits
@@ -984,7 +1158,48 @@ index 2f92bd0392..12d7898feb 100644
  API_AVAILABLE(ios(13.0))
  @implementation iOS7SceneDelegate
  
-@@ -54,9 +149,11 @@ - (void)sceneDidEnterBackground:(UIScene *)scene {
+ - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)connectionOptions {
+ 
+ 	UIWindowScene *windowScene = (UIWindowScene *)scene;
++	s_albumSceneConnectTime = CACurrentMediaTime();	// Sonde Album
+ 	// External displays should not get assigned a window.
+ 	// When a window isn't assigned, the default behavior is mirroring.
+ 	if (session.role != UIWindowSceneSessionRoleExternalDisplay) {
+@@ -39,6 +137,33 @@ - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session op
+ - (void)sceneDidDisconnect:(UIScene *)scene {
+ }
+ 
++// Sonde Album (iPhone Duo) : au pliage / dépliage, la scène passe d'un écran à l'autre sans passer en arrière-plan
++// (le jeu continue sur l'autre écran, pas de reprise à froid ni de silence d'arrière-plan). La taille de la vue suit
++// toute seule (agencement → kInputScreenChanged) ; ici : échelle de l'écran réel, et sauvegarde automatique au
++// passage, comme à la sortie de l'app (le pliage précède souvent la mise en poche).
++- (void)windowScene:(UIWindowScene *)windowScene didUpdateCoordinateSpace:(id<UICoordinateSpace>)previousCoordinateSpace
++	interfaceOrientation:(UIInterfaceOrientation)previousInterfaceOrientation traitCollection:(UITraitCollection *)previousTraitCollection API_AVAILABLE(ios(13.0)) {
++	static const void *lastScreen = nullptr;
++	UIScreen *screen = windowScene.screen;
++	if (!screen || (const void *)screen == lastScreen)
++		return;
++	const bool first = (lastScreen == nullptr);
++	lastScreen = (const void *)screen;
++	iPhoneView *view = [iOS7AppDelegate iPhoneView];
++	if (!view)
++		return;
++	if (screen.scale > 0 && screen.scale != view.contentScaleFactor) {
++		[view setContentScaleFactor:screen.scale];
++		[view.layer setNeedsLayout];
++	}
++	// pas au démarrage (passage bref 678x466 → 951x669 quand l'app s'ouvre déplié) : la reprise de la partie
++	// précédente n'est peut-être pas encore faite et la sauvegarde effacerait son fichier d'état
++	if (first || CACurrentMediaTime() - s_albumSceneConnectTime < 10)
++		return;
++	NSLog(@"Sonde Album: changement d'écran (%.0fx%.0f @%.0fx), sauvegarde automatique", screen.bounds.size.width, screen.bounds.size.height, screen.scale);
++	[view addEvent:InternalEvent(kInputAlbumScreenSave, 0, 0)];
++}
++
+ - (void)sceneDidBecomeActive:(UIScene *)scene {
+ 	[[iOS7AppDelegate iPhoneView] applicationResume];
+ }
+@@ -54,9 +179,11 @@ - (void)sceneDidEnterBackground:(UIScene *)scene {
  	[[iOS7AppDelegate iPhoneView] beginBackgroundSaveStateTask];
  
  	[[iOS7AppDelegate iPhoneView] saveApplicationState];
@@ -1097,10 +1312,189 @@ index 011c75ae0e..bdf505701b 100644
  #endif
  
 diff --git a/backends/platform/ios7/ios7_video.mm b/backends/platform/ios7/ios7_video.mm
-index a64f0efe65..2d0a02753f 100644
+index a64f0efe65..d775cad3e5 100644
 --- a/backends/platform/ios7/ios7_video.mm
 +++ b/backends/platform/ios7/ios7_video.mm
-@@ -102,6 +102,22 @@ @implementation iPhoneView {
+@@ -82,6 +82,178 @@ bool iOS7_fetchEvent(InternalEvent *event) {
+ 	return fetched;
+ }
+ 
++#if TARGET_OS_IOS
++// Forestia : pavé directionnel unique. Un seul toucher suivi ; 4 secteurs de 90° (ou 2 si le jeu n'a que des flèches
++// horizontales ou verticales) avec 15° d'hystérésis ; quand le doigt glisse d'une direction à l'autre, l'ancienne
++// flèche est relâchée et la nouvelle enfoncée (états 2 puis 1 de kInputAlbumTool, rangs 22 à 25 des boutons) ; le doigt
++// levé, sorti ou le toucher annulé relâche toujours la flèche. Zone morte au centre (le doigt peut s'y poser).
++@interface AlbumDPadView : UIView {
++@public
++	iPhoneView *_owner;	// non retenu (la vue principale possède le pavé)
++	int _tags[4];	// gauche, haut, bas, droite : rang de la touche, -1 si le jeu ne la demande pas
++	int _dir;	// direction tenue (0..3) ou -1
++	UITouch *_touch;
++}
++- (void)setEnabledLeft:(BOOL)l up:(BOOL)u down:(BOOL)d right:(BOOL)r;
++- (void)releaseDirection;
++@end
++
++@implementation AlbumDPadView
++
++- (instancetype)initWithFrame:(CGRect)frame {
++	self = [super initWithFrame:frame];
++	if (self) {
++		_dir = -1;
++		for (int i = 0; i < 4; i++)
++			_tags[i] = 22 + i;
++		self.backgroundColor = [UIColor clearColor];
++		self.opaque = NO;
++		self.multipleTouchEnabled = NO;
++		self.contentMode = UIViewContentModeRedraw;
++		self.accessibilityLabel = @"pave";
++	}
++	return self;
++}
++
++- (void)setEnabledLeft:(BOOL)l up:(BOOL)u down:(BOOL)d right:(BOOL)r {
++	const BOOL en[4] = {l, u, d, r};
++	BOOL changed = NO;
++	for (int i = 0; i < 4; i++) {
++		const int t = en[i] ? 22 + i : -1;
++		if (_tags[i] != t)
++			changed = YES;
++		_tags[i] = t;
++	}
++	if (changed) {
++		[self releaseDirection];
++		[self setNeedsDisplay];
++	}
++}
++
++// les gestes de la vue principale (balayages, tapotements) ne doivent pas voler le doigt posé sur le pavé
++- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
++	return g.view == self;
++}
++
++- (void)send:(int)dir state:(int)state {
++	if (dir < 0 || _tags[dir] < 0)
++		return;
++	[_owner addEvent:InternalEvent(kInputAlbumTool, _tags[dir], state)];
++}
++
++- (void)releaseDirection {
++	if (_dir >= 0)
++		[self send:_dir state:2];
++	_dir = -1;
++	[self setNeedsDisplay];
++}
++
++// direction sous le doigt : -1 = zone morte (on garde la direction tenue)
++- (int)directionAt:(CGPoint)p {
++	const CGFloat cx = self.bounds.size.width / 2, cy = self.bounds.size.height / 2;
++	const CGFloat dx = p.x - cx, dy = p.y - cy;
++	const CGFloat r = MIN(cx, cy);
++	if (dx * dx + dy * dy < (r * 0.14) * (r * 0.14))
++		return -1;
++	const BOOL horiz = _tags[0] >= 0 || _tags[3] >= 0, vert = _tags[1] >= 0 || _tags[2] >= 0;
++	if (horiz && !vert)
++		return dx < 0 ? 0 : 3;
++	if (vert && !horiz)
++		return dy < 0 ? 1 : 2;
++	// angle en degrés, 0 = droite, sens horaire (y vers le bas)
++	CGFloat a = atan2(dy, dx) * 180.0 / M_PI;
++	if (a < 0)
++		a += 360;
++	static const CGFloat centers[4] = {180, 270, 90, 0};	// gauche, haut, bas, droite
++	if (_dir >= 0) {
++		CGFloat d = fabs(a - centers[_dir]);
++		if (d > 180)
++			d = 360 - d;
++		if (d <= 45 + 15)
++			return _dir;	// hystérésis : on reste dans la direction tenue jusqu'à 60° de son axe
++	}
++	int best = -1;
++	CGFloat bd = 1000;
++	for (int i = 0; i < 4; i++) {
++		if (_tags[i] < 0)
++			continue;
++		CGFloat d = fabs(a - centers[i]);
++		if (d > 180)
++			d = 360 - d;
++		if (d < bd) {
++			bd = d;
++			best = i;
++		}
++	}
++	return best;
++}
++
++- (void)track:(CGPoint)p {
++	const int d = [self directionAt:p];
++	if (d < 0 || d == _dir)
++		return;
++	if (_dir >= 0)
++		[self send:_dir state:2];
++	_dir = d;
++	[self send:_dir state:1];
++	[self setNeedsDisplay];
++}
++
++- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
++	if (_touch)
++		return;
++	_touch = [touches anyObject];
++	[self track:[_touch locationInView:self]];
++}
++
++- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
++	if (_touch && [touches containsObject:_touch])
++		[self track:[_touch locationInView:self]];
++}
++
++- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
++	if (_touch && [touches containsObject:_touch]) {
++		_touch = nil;
++		[self releaseDirection];
++	}
++}
++
++- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
++	[self touchesEnded:touches withEvent:event];
++}
++
++- (void)drawRect:(CGRect)rect {
++	const CGRect b = CGRectInset(self.bounds, 2, 2);
++	const CGFloat cx = CGRectGetMidX(b), cy = CGRectGetMidY(b), r = MIN(b.size.width, b.size.height) / 2;
++	UIBezierPath *disc = [UIBezierPath bezierPathWithOvalInRect:b];
++	[[UIColor colorWithWhite:0.0 alpha:0.55] setFill];
++	[disc fill];
++	[[UIColor colorWithWhite:1.0 alpha:0.8] setStroke];
++	disc.lineWidth = 3;
++	[disc stroke];
++	static const CGFloat ang[4] = {180, 270, 90, 0};
++	for (int i = 0; i < 4; i++) {
++		if (_tags[i] < 0)
++			continue;
++		const CGFloat t = ang[i] * M_PI / 180.0;
++		const CGFloat ux = cos(t), uy = sin(t);	// vers l'extérieur
++		const CGFloat tip = r * 0.86, base = r * 0.52, half = r * 0.22;
++		UIBezierPath *tri = [UIBezierPath bezierPath];
++		[tri moveToPoint:CGPointMake(cx + ux * tip, cy + uy * tip)];
++		[tri addLineToPoint:CGPointMake(cx + ux * base - uy * half, cy + uy * base + ux * half)];
++		[tri addLineToPoint:CGPointMake(cx + ux * base + uy * half, cy + uy * base - ux * half)];
++		[tri closePath];
++		[(i == _dir ? [UIColor colorWithRed:1.0 green:0.85 blue:0.2 alpha:1.0] : [UIColor colorWithWhite:0.92 alpha:1.0]) setFill];
++		[tri fill];
++	}
++	UIBezierPath *hub = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(cx - r * 0.14, cy - r * 0.14, r * 0.28, r * 0.28)];
++	[[UIColor colorWithWhite:1.0 alpha:0.35] setFill];
++	[hub fill];
++}
++
++@end
++#endif
++
+ @implementation iPhoneView {
+ #if TARGET_OS_IOS
+ 	UIButton *_menuButton;
+@@ -102,6 +274,23 @@ @implementation iPhoneView {
  	UISwipeGestureRecognizer *swipeUp3;
  	UISwipeGestureRecognizer *swipeDown3;
  	CGPoint touchesBegan;
@@ -1110,6 +1504,7 @@ index a64f0efe65..2d0a02753f 100644
 +	BOOL _albumIconsLoaded;
 +	UILabel *_albumLegend;
 +	CGRect _albumGameRect;
++	UIView *_albumPad;	// Forestia : pavé directionnel unique (sirène, Révoltozoo J1/J2/J4)
 +	// Sonde Album : menu des marque-pages (bande de droite, au-dessus de Sortie)
 +	UIScrollView *_albumTabScroll;
 +	NSMutableArray<UIButton *> *_albumTabButtons;
@@ -1123,7 +1518,27 @@ index a64f0efe65..2d0a02753f 100644
  #endif
  }
  
-@@ -241,6 +257,8 @@ - (void)setupGestureRecognizers {
+@@ -114,6 +303,19 @@ + (Class)layerClass {
+ // supported from iOS 2.0, default calls the layoutSublayersOfLayer: method
+ // of the layer’s delegate object. It's been verified that this function is
+ // called in at least iOS 9.3.5.
++// Sonde Album (iPhone Duo) : la vue passe d'un écran à l'autre au pliage / dépliage ; échelle de l'écran réel
++// (UIScreen.mainScreen reste l'écran extérieur sur le Duo), le tampon d'image est refait au prochain agencement
++- (void)didMoveToWindow {
++	[super didMoveToWindow];
++	UIScreen *screen = self.window.windowScene.screen;
++	if (screen && screen.scale > 0 && screen.scale != self.contentScaleFactor) {
++		NSLog(@"Sonde Album: échelle %.1f -> %.1f (changement d'écran)", self.contentScaleFactor, screen.scale);
++		[self setContentScaleFactor:screen.scale];
++		[self setNeedsLayout];
++		[self.layer setNeedsLayout];
++	}
++}
++
+ - (void)layoutSublayersOfLayer:(CAEAGLLayer *)layer {
+ 	if (layer == self.layer) {
+ 		[self addEvent:InternalEvent(kInputScreenChanged, 0, 0)];
+@@ -241,6 +443,8 @@ - (void)setupGestureRecognizers {
  	// Default long press duration is 0.5 seconds which suits us well
  	oneFingerLongPressGesture = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(oneFingerLongPress:)];
  	[oneFingerLongPressGesture setNumberOfTouchesRequired:1];
@@ -1132,7 +1547,7 @@ index a64f0efe65..2d0a02753f 100644
  	[oneFingerLongPressGesture setAllowedTouchTypes:@[@(UITouchTypeDirect),@(UITouchTypePencil)]];
  	[oneFingerLongPressGesture setDelaysTouchesBegan:NO];
  	[oneFingerLongPressGesture setDelaysTouchesEnded:NO];
-@@ -337,6 +355,25 @@ - (void)setupGestureRecognizers {
+@@ -337,6 +541,25 @@ - (void)setupGestureRecognizers {
  	[self addGestureRecognizer:pencilThreeTapGesture];
  	[self addGestureRecognizer:pencilTwoTapLongTouchGesture];
  
@@ -1158,7 +1573,7 @@ index a64f0efe65..2d0a02753f 100644
  	[pinchKeyboard release];
  	[swipeRight release];
  	[swipeLeft release];
-@@ -553,6 +590,533 @@ -(void)safeAreaInsetsDidChange {
+@@ -553,6 +776,603 @@ -(void)safeAreaInsetsDidChange {
  	[super safeAreaInsetsDidChange];
  
  	[self adjustViewFrameForSafeArea];
@@ -1225,7 +1640,10 @@ index a64f0efe65..2d0a02753f 100644
 +		b.contentVerticalAlignment = UIControlContentVerticalAlignmentFill;
 +		b.accessibilityLabel = names[i];
 +		b.hidden = YES;
-+		if (albumIsKey(names[i])) {
++		if ([names[i] isEqualToString:@"k_tab"]) {
++			// Tab : le jeu n'agit qu'au relâchement ; appui bref envoyé dès que le doigt se pose (pas d'attente du lever)
++			[b addTarget:self action:@selector(albumToolPressed:) forControlEvents:UIControlEventTouchDown];
++		} else if (albumIsKey(names[i])) {
 +			// touche maintenue : appui et relâchement séparés (le moteur répète la touche tant que le doigt est posé)
 +			[b addTarget:self action:@selector(albumKeyDown:) forControlEvents:UIControlEventTouchDown];
 +			[b addTarget:self action:@selector(albumKeyUp:) forControlEvents:(UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel)];
@@ -1235,6 +1653,12 @@ index a64f0efe65..2d0a02753f 100644
 +		[self addSubview:b];
 +		[_albumButtons addObject:b];
 +	}
++	// Forestia : les quatre flèches sont remplacées par un pavé unique (les boutons de flèche restent cachés)
++	AlbumDPadView *pad = [[AlbumDPadView alloc] initWithFrame:CGRectMake(0, 0, 190, 190)];
++	pad->_owner = self;
++	pad.hidden = YES;
++	[self addSubview:pad];
++	_albumPad = pad;	// retenu par alloc
 +}
 +
 +- (void)albumToolPressed:(UIButton *)button {
@@ -1242,6 +1666,12 @@ index a64f0efe65..2d0a02753f 100644
 +}
 +
 +- (void)albumKeyDown:(UIButton *)button {
++	// sirène de Forestia (seul jeu qui demande Tab) : Espace est à bascule dans le moteur ; le bouton reste allumé
++	if ([albumToolNames()[(NSUInteger)button.tag] isEqualToString:@"k_space"] && [_albumVisibleTools containsObject:@"k_tab"]) {
++		button.selected = !button.selected;
++		button.layer.borderColor = (button.selected ? [UIColor colorWithRed:1.0 green:0.85 blue:0.2 alpha:1.0] : [UIColor colorWithWhite:1.0 alpha:0.8]).CGColor;
++		button.alpha = button.selected ? 0.8 : 0.45;
++	}
 +	[self addEvent:InternalEvent(kInputAlbumTool, (int)button.tag, 1)];
 +}
 +
@@ -1334,7 +1764,7 @@ index a64f0efe65..2d0a02753f 100644
 +		if (img.size.height > 30) {
 +			const CGFloat h = 22, w = h * img.size.width / img.size.height;
 +			UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
-+			fmt.scale = [UIScreen mainScreen].scale;
++			fmt.scale = self.contentScaleFactor;	// écran réel de la vue (iPhone Duo)
 +			UIGraphicsImageRenderer *rr = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(w, h) format:fmt];
 +			UIImage *src = img;
 +			img = [rr imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
@@ -1471,8 +1901,12 @@ index a64f0efe65..2d0a02753f 100644
 +	}
 +	{
 +		NSArray<NSString *> *names = albumToolNames();
-+		for (UIButton *b in _albumButtons)
++		for (UIButton *b in _albumButtons) {
++			// Espace à bascule de la sirène : son état (allumé) survit aux changements de cadrage, pas au changement de jeu
++			if ([names[(NSUInteger)b.tag] isEqualToString:@"k_space"] && [visible containsObject:@"k_tab"] && [_albumVisibleTools containsObject:@"k_tab"])
++				continue;
 +			b.selected = [names[(NSUInteger)b.tag] isEqualToString:activeTool];
++		}
 +	}
 +	[_albumVisibleTools release];
 +	_albumVisibleTools = [visible retain];
@@ -1529,8 +1963,59 @@ index a64f0efe65..2d0a02753f 100644
 +		else if (visible)
 +			[(([name isEqualToString:@"sortie-00.pct"] || [name isEqualToString:@"sortie"] || [name isEqualToString:@"d_quit"]) ? right : left) addObject:b];
 +	}
-+	if (keys.count) {
-+		// Forestia, mini-jeux au clavier : flèches en croix à gauche, Espace et Tab à droite ; bandes trop étroites (iPad) :
++	AlbumDPadView *pad = (AlbumDPadView *)_albumPad;
++	const BOOL anyArrow = keys[@"k_left"] || keys[@"k_up"] || keys[@"k_down"] || keys[@"k_right"];
++	if (pad && !anyArrow) {
++		[pad releaseDirection];
++		pad.hidden = YES;
++	}
++	if (keys.count && pad) {
++		// Forestia, mini-jeux au clavier : UN pavé directionnel (le doigt glisse d'une direction à l'autre sans se lever)
++		// en bas à gauche, Espace (bouton rond) et Tab (au-dessus) en bas à droite ; sur les bandes noires quand elles
++		// font au moins 100 points, sinon par-dessus les coins du bas de l'image ; à demi transparents
++		const CGFloat padSz = MIN(190, bounds.size.height * 0.30), keySz = MIN(96, bounds.size.height * 0.16), m = 16;
++		const BOOL leftWide = leftBand.size.width >= 100, rightWide = rightBand.size.width >= 100;
++		const CGFloat ps = leftWide ? MIN(padSz, leftBand.size.width - 8) : padSz;
++		const CGFloat ks = rightWide ? MIN(keySz, rightBand.size.width - 8) : keySz;
++		// par-dessus l'image : au-dessus de la rangée de boutons du jeu en bas des coins (sirène : « Quitter » à gauche,
++		// « Aide » à droite, ~10 % de la hauteur), vérifié au simulateur iPad mini
++		const CGFloat lift = bounds.size.height * 0.13;
++		// pavé remonté d'environ 150 points de plus (note Révoltozoo du 30/11 : il couvrait le mât 1 de J4, x 135-175, y 533-640
++		// sur l'iPad mini) ; dans la sirène il reste sur la colonne des compteurs (non interactive), Quitter dégagé
++		const CGFloat bottomL = bounds.size.height - safe.bottom - m - (leftWide ? 0 : lift + bounds.size.height * 0.20);
++		const CGFloat bottom = bounds.size.height - safe.bottom - m - (rightWide ? 0 : lift);
++		const CGPoint pc = leftWide ? CGPointMake(CGRectGetMidX(leftBand), bottomL - ps / 2) : CGPointMake(safe.left + m + ps / 2, bottomL - ps / 2);
++		const CGFloat kx = rightWide ? CGRectGetMidX(rightBand) : bounds.size.width - safe.right - m - ks / 2;
++		for (UIButton *b in _albumButtons)
++			if ([@[@"k_left", @"k_up", @"k_down", @"k_right"] containsObject:names[(NSUInteger)b.tag]])
++				b.hidden = YES;
++		if (anyArrow) {
++			[pad setEnabledLeft:keys[@"k_left"] != nil up:keys[@"k_up"] != nil down:keys[@"k_down"] != nil right:keys[@"k_right"] != nil];
++			pad.frame = CGRectMake(pc.x - ps / 2, pc.y - ps / 2, ps, ps);
++			pad.alpha = 0.45;
++			pad.hidden = NO;
++			[pad setNeedsDisplay];
++			[self bringSubviewToFront:pad];
++		}
++		UIButton *space = keys[@"k_space"], *tab = keys[@"k_tab"];
++		CGFloat y = bottom - ks / 2;
++		for (UIButton *b in @[space ?: (id)[NSNull null], tab ?: (id)[NSNull null]]) {
++			if ((id)b == [NSNull null])
++				continue;
++			b.frame = CGRectMake(kx - ks / 2, y - ks / 2, ks, ks);
++			b.alpha = b.selected ? 0.8 : 0.45;
++			b.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.55];
++			b.layer.cornerRadius = ks / 2;
++			b.layer.borderWidth = 3;
++			b.layer.borderColor = (b.selected ? [UIColor colorWithRed:1.0 green:0.85 blue:0.2 alpha:1.0] : [UIColor colorWithWhite:1.0 alpha:0.8]).CGColor;
++			b.imageEdgeInsets = UIEdgeInsetsMake(ks * 0.22, ks * 0.22, ks * 0.22, ks * 0.22);
++			[self bringSubviewToFront:b];
++			y -= ks * 1.25;
++		}
++		NSLog(@"Sonde Forestia: pavé %.0f pt en %.0f,%.0f (bande gauche %.0f), touches %.0f pt en x %.0f (bande droite %.0f)",
++			ps, pc.x, pc.y, leftBand.size.width, ks, kx, rightBand.size.width);
++	} else if (keys.count) {
++		// (ancienne disposition, sans pavé) flèches en croix à gauche, Espace et Tab à droite ; bandes trop étroites (iPad) :
 +		// par-dessus le bas de l'image, à demi transparents
 +		const BOOL narrow = leftBand.size.width < 90 || rightBand.size.width < 60;
 +		const CGFloat sz = narrow ? MIN(bounds.size.height * 0.11, 64) : MIN(MIN(leftBand.size.width * 0.32, bounds.size.height * 0.14), 70);
@@ -1692,7 +2177,7 @@ index a64f0efe65..2d0a02753f 100644
  }
  #endif
  
-@@ -802,6 +1366,15 @@ - (void)keyboardPinch:(UIPinchGestureRecognizer *)recognizer {
+@@ -802,6 +1622,15 @@ - (void)keyboardPinch:(UIPinchGestureRecognizer *)recognizer {
  }
  #endif
  
@@ -1708,7 +2193,7 @@ index a64f0efe65..2d0a02753f 100644
  - (void)oneFingerTap:(UITapGestureRecognizer *)recognizer {
  	if (recognizer.state == UIGestureRecognizerStateEnded) {
  		[self addEvent:InternalEvent(kInputTap, kUIViewTapSingle, 1)];
-@@ -892,6 +1465,12 @@ - (void)handleKeyPress:(unichar)c withModifierFlags:(int)f {
+@@ -892,6 +1721,12 @@ - (void)handleKeyPress:(unichar)c withModifierFlags:(int)f {
  }
  
  - (void)handleMainMenuKey {
@@ -1721,7 +2206,7 @@ index a64f0efe65..2d0a02753f 100644
  	if ([self isInGame]) {
  		[self addEvent:InternalEvent(kInputMainMenu, 0, 0)];
  	}
-@@ -947,3 +1526,54 @@ - (void) endBackgroundSaveStateTask {
+@@ -947,3 +1782,54 @@ - (void) endBackgroundSaveStateTask {
  }
  
  @end
@@ -1808,6 +2293,61 @@ index 95874945d5..59823e9fe9 100644
  	if (!sf)
  		return nullptr;
  	Common::OutSaveFile *const result = new Common::OutSaveFile(compress ? Common::wrapCompressedWriteStream(sf) : sf);
+diff --git a/base/main.cpp b/base/main.cpp
+index ded510cde2..33faaa6b2b 100644
+--- a/base/main.cpp
++++ b/base/main.cpp
+@@ -58,6 +58,9 @@
+ #include "gui/message.h"
+ 
+ #include "audio/mididrv.h"
++#ifdef IPHONE
++void iOS7_albumExitApp();	// Sonde Album (backends/platform/ios7/ios7_osys_main.cpp)
++#endif
+ #include "audio/musicplugin.h"  /* for music manager */
+ 
+ #include "graphics/cursorman.h"
+@@ -871,6 +874,18 @@ extern "C" int scummvm_main(int argc, const char * const argv[]) {
+ 			    !g_system->hasFeature(OSystem::kFeatureNoQuit) && !ConfMan.getBool("gui_return_to_launcher_at_exit"))
+ 				break;
+ 
++#ifdef IPHONE
++			// Sonde Album : app d'un seul jeu (album_layout, dossier « game » du paquet). Quand le jeu se termine par son propre
++			// bouton Quitter, l'app se ferme comme sur ordinateur (sinon : lanceur ScummVM vide, sans jeu). La relance du jeu dans
++			// le même processus a été essayée le 30/11 : plantage (SIGSEGV) au redémarrage du moteur Director.
++			if (result.getCode() == Common::kNoError && !g_system->getEventManager()->shouldReturnToLauncher() &&
++				ConfMan.hasKey("album_layout") && ConfMan.getBool("album_layout")) {
++				debug("Sonde Album: jeu terminé, fermeture de l'app");
++				ConfMan.flushToDisk();
++				iOS7_albumExitApp();
++			}
++#endif
++
+ 			// Reset the return to launcher and quit flags in case we want to load another engine
+ 			g_system->getEventManager()->resetReturnToLauncher();
+ 			g_system->getEventManager()->resetQuit();
+diff --git a/common/hashmap.cpp b/common/hashmap.cpp
+index 61bbf7a8cb..a312a4787e 100644
+--- a/common/hashmap.cpp
++++ b/common/hashmap.cpp
+@@ -29,7 +29,7 @@ namespace Common {
+ 
+ // Hash function for strings, taken from CPython.
+ uint hashit(const char *p) {
+-	uint hash = *p << 7;
++	uint hash = (uint)(byte)*p << 7;	// caractère accentué : pas de décalage d'un négatif
+ 	byte c;
+ 	int size = 0;
+ 	while ((c = *p++)) {
+@@ -41,7 +41,7 @@ uint hashit(const char *p) {
+ 
+ // Like hashit, but converts every char to lowercase before hashing.
+ uint hashit_lower(const char *p) {
+-	uint hash = tolower(*p) << 7;
++	uint hash = (uint)tolower((byte)*p) << 7;	// idem (tolower d'un char négatif : indéfini)
+ 	byte c;
+ 	int size = 0;
+ 	while ((c = *p++)) {
 diff --git a/engines/director/cast.cpp b/engines/director/cast.cpp
 index 9b72fcd233..98f55f0ea5 100644
 --- a/engines/director/cast.cpp
@@ -1986,7 +2526,7 @@ index 61df2732d4..4b62736c03 100644
  	Common::String getLinkedPath(int castId);
  	Common::String getVideoPath(int castId);
 diff --git a/engines/director/castmember/bitmap.cpp b/engines/director/castmember/bitmap.cpp
-index 6c928ccbd3..84a253f7fe 100644
+index 6c928ccbd3..c3817890c5 100644
 --- a/engines/director/castmember/bitmap.cpp
 +++ b/engines/director/castmember/bitmap.cpp
 @@ -41,6 +41,7 @@
@@ -2030,7 +2570,29 @@ index 6c928ccbd3..84a253f7fe 100644
  BitmapCastMember::BitmapCastMember(Cast *cast, uint16 castId, Image::ImageDecoder *img, uint8 flags1)
  	: CastMember(cast, castId) {
  	_type = kCastBitmap;
-@@ -368,7 +395,9 @@ Graphics::MacWidget *BitmapCastMember::createWidget(Common::Rect &bbox, Channel
+@@ -325,6 +352,8 @@ BitmapCastMember::~BitmapCastMember() {
+ 	}
+ }
+ 
++static bool sondeMiawToStagePalette();
++
+ Graphics::MacWidget *BitmapCastMember::createWidget(Common::Rect &bbox, Channel *channel, SpriteType spriteType) {
+ 	if (!_picture) {
+ 		warning("BitmapCastMember::createWidget: No picture");
+@@ -347,6 +376,12 @@ Graphics::MacWidget *BitmapCastMember::createWidget(Common::Rect &bbox, Channel
+ 	// _ditheredImg should contain a cached copy of the bitmap after any expensive
+ 	// colourspace transformations (e.g. palette remapping or dithering).
+ 
++	// Forestia 1 (passe 11) : image d'un film ouvert dans une fenêtre (boîte « Quitter ») : convertie vers la palette
++	// de la scène, qui reste à l'écran (score.cpp) ; reconvertie si cette palette a changé depuis
++	const bool sondeMiaw = sondeMiawToStagePalette();
++	if (sondeMiaw && previouslyDithered && _ditheredTargetClut != g_director->_lastPalette)
++		previouslyDithered = false;
++
+ 	if (isModified() || !previouslyDithered) {
+ 		if (_ditheredImg) {
+ 			_ditheredImg->free();
+@@ -368,7 +403,9 @@ Graphics::MacWidget *BitmapCastMember::createWidget(Common::Rect &bbox, Channel
  			}
  		} else {
  			// ScummVM using RGB video
@@ -2041,7 +2603,7 @@ index 6c928ccbd3..84a253f7fe 100644
  				// non-indexed surface, convert to destination format.
  				// it's important that we check the formats instead of the Bpp;
  				// 16-bit can have 565 and 555 formatted images
-@@ -393,6 +422,12 @@ Graphics::MacWidget *BitmapCastMember::createWidget(Common::Rect &bbox, Channel
+@@ -393,6 +430,12 @@ Graphics::MacWidget *BitmapCastMember::createWidget(Common::Rect &bbox, Channel
  	Graphics::MacWidget *widget = new Graphics::MacWidget(g_director->getCurrentWindow()->getMacWindow(), bbox.left, bbox.top, bbox.width(), bbox.height(), g_director->_wm, false);
  
  	Graphics::Surface *srcSurface = _ditheredImg ? _ditheredImg : &_picture->_surface;
@@ -2054,7 +2616,39 @@ index 6c928ccbd3..84a253f7fe 100644
  	if ((srcSurface->w <= 0) || (srcSurface->h <= 0)) {
  		// We're copying from a zero-sized surface; fill widget with white so transparent ink works
  		Common::Rect dims = widget->getDimensions();
-@@ -834,6 +869,42 @@ void BitmapCastMember::load() {
+@@ -411,6 +454,12 @@ Graphics::MacWidget *BitmapCastMember::createWidget(Common::Rect &bbox, Channel
+ 	return widget;
+ }
+ 
++// Forestia 1 (passe 11) : le film en cours de dessin est dans une fenêtre (MIAW), pas sur la scène
++static bool sondeMiawToStagePalette() {
++	return g_director->getGameId() && !strcmp(g_director->getGameId(), "forestia") && g_director->getCurrentWindow() &&
++		g_director->getCurrentWindow() != g_director->getStage();
++}
++
+ Graphics::Surface *BitmapCastMember::getDitherImg() {
+ 	if (!_picture->_surface.getPixels())
+         return nullptr;
+@@ -470,6 +519,18 @@ Graphics::Surface *BitmapCastMember::getDitherImg() {
+ 		// "break" means falling back to the default of rendering the image with
+ 		// the current 8-bit palette. The below is only about -redithering colours-;
+ 		// i.e. redrawing the picture to use the current palette.
++		// Forestia 1 (passe 11) : film dans une fenêtre : de sa propre palette vers celle de la scène (celle de l'écran)
++		if (targetBpp == 1 && !_external && sondeMiawToStagePalette()) {
++			const auto pals = g_director->getLoadedPalettes();
++			const CastMemberID srcId = _clut.isNull() ? movie->_defaultPalette : castPaletteId;	// sans palette : celle du film
++			if (pals.contains(srcId) && g_director->_wm->getPalette()) {
++				const PaletteV4 &srcPal = pals.getVal(srcId);
++				dither = _picture->_surface.convertTo(g_director->_wm->_pixelformat, srcPal.palette, srcPal.length,
++					g_director->_wm->getPalette(), g_director->_wm->getPaletteSize(), Graphics::kDitherNaive);
++				currentPaletteId = g_director->_lastPalette;
++			}
++			break;
++		}
+ 		// Only redither 8-bit images in 8-bit mode if we have the remap palette flag set, or it is external
+ 		if (targetBpp == 1 && !movie->_remapPalettesWhenNeeded && !_external)
+ 			break;
+@@ -834,6 +895,42 @@ void BitmapCastMember::load() {
  	bool wasChanged = _isChanged;
  	setPicture(*img, true);
  	_isChanged = wasChanged;
@@ -2097,7 +2691,7 @@ index 6c928ccbd3..84a253f7fe 100644
  
  	if (ConfMan.getBool("dump_scripts")) {
  
-@@ -885,6 +956,7 @@ PictureReference *BitmapCastMember::getPicture() const {
+@@ -885,6 +982,7 @@ PictureReference *BitmapCastMember::getPicture() const {
  void BitmapCastMember::setPicture(PictureReference &picture) {
  	delete _picture;
  	_picture = new Picture(*picture._picture);
@@ -2105,7 +2699,7 @@ index 6c928ccbd3..84a253f7fe 100644
  
  	// Force redither
  	if (_ditheredImg) {
-@@ -901,6 +973,7 @@ void BitmapCastMember::setPicture(PictureReference &picture) {
+@@ -901,6 +999,7 @@ void BitmapCastMember::setPicture(PictureReference &picture) {
  void BitmapCastMember::setPicture(Image::ImageDecoder &image, bool adjustSize) {
  	delete _picture;
  	_picture = new Picture(image);
@@ -2113,7 +2707,7 @@ index 6c928ccbd3..84a253f7fe 100644
  	if (adjustSize) {
  		auto surf = image.getSurface();
  		_size = surf->pitch * surf->h + _picture->getPaletteSize();
-@@ -923,6 +996,20 @@ CollisionTest BitmapCastMember::isWithin(const Common::Rect &bbox, const Common:
+@@ -923,6 +1022,20 @@ CollisionTest BitmapCastMember::isWithin(const Common::Rect &bbox, const Common:
  	if (!bbox.contains(pos))
  		return kCollisionNo;
  
@@ -2134,7 +2728,7 @@ index 6c928ccbd3..84a253f7fe 100644
  	if (ink == kInkTypeMatte) {
  		Graphics::Surface *matte = getMatte(bbox);
  		return (matte ? *(byte *)(matte->getBasePtr(pos.x - bbox.left, pos.y - bbox.top)) : true) ? kCollisionYes : kCollisionNo;
-@@ -1097,6 +1184,11 @@ void BitmapCastMember::setField(int field, const Datum &d) {
+@@ -1097,6 +1210,11 @@ void BitmapCastMember::setField(int field, const Datum &d) {
  		}
  		return;
  	case kThePicture:
@@ -2168,10 +2762,18 @@ index 114edec96e..b6df63c977 100644
  	// D4 stucture:
  	// uint16 _pitch;
 diff --git a/engines/director/castmember/castmember.cpp b/engines/director/castmember/castmember.cpp
-index 7f79c84e8c..93a8f69578 100644
+index 7f79c84e8c..e2d8be8685 100644
 --- a/engines/director/castmember/castmember.cpp
 +++ b/engines/director/castmember/castmember.cpp
-@@ -300,8 +300,10 @@ void CastMember::setField(int field, const Datum &d) {
+@@ -84,6 +84,7 @@ CastMember::CastMember(Cast *cast, uint16 castId) : Object<CastMember>("CastMemb
+ 	_loaded = false;
+ 	_modified = true;
+ 	_isChanged = false;
++	_needsReload = false;	// oublié ici (lu non initialisé par BitmapCastMember::load, UBSan)
+ 
+ 	_objType = kCastMemberObj;
+ 
+@@ -300,8 +301,10 @@ void CastMember::setField(int field, const Datum &d) {
  		return;
  	case kTheName:
  		if (!castInfo) {
@@ -2199,7 +2801,7 @@ index 88afbd2d2a..6982799256 100644
  	bool _isChanged;
  	bool _needsReload;
 diff --git a/engines/director/castmember/digitalvideo.cpp b/engines/director/castmember/digitalvideo.cpp
-index a83e675ecf..e151590533 100644
+index a83e675ecf..1fe7fcb8a2 100644
 --- a/engines/director/castmember/digitalvideo.cpp
 +++ b/engines/director/castmember/digitalvideo.cpp
 @@ -200,6 +200,13 @@ DigitalVideoCastMember::DigitalVideoCastMember(Cast *cast, uint16 castId, Digita
@@ -2216,10 +2818,18 @@ index a83e675ecf..e151590533 100644
  DigitalVideoCastMember::~DigitalVideoCastMember() {
  	if (_lastFrame) {
  		_lastFrame->free();
-@@ -248,11 +255,23 @@ CastMember *DigitalVideoCastMember::createFromXtra(Cast *cast, uint16 castId, Xt
+@@ -247,12 +254,31 @@ CastMember *DigitalVideoCastMember::createFromXtra(Cast *cast, uint16 castId, Xt
+ 		dv->_preload = (flags & kQTflag_Preload) != 0;
  		dv->_pausedAtStart = (flags & kQTflag_PAS) != 0;
  		dv->_enableSound = (flags & kQTflag_Sound) != 0;
- 	}
++		// Forestia Junior (fichiers Mac, Xtra QuickTime 3) : les drapeaux sont un champ de bits rangé depuis le bit de poids
++		// fort (0x1 = bit 31, « direct à la scène » 0x10 = bit 27 ; relevé sur les films : 0x38/0x3a/0x3b500000).
++		// Toutes ses vidéos sont « direct à la scène », donc dessinées AU-DESSUS des sprites : sinon le sanglier qui parle
++		// (sprites 4 et 6 de FJB, au-dessus de la vidéo en piste 3) restait affiché par-dessus le sanglier qui mange/marche.
++		// Seul ce drapeau est corrigé (boucle, son... inchangés pour ne rien déranger d'autre).
++		if (g_director->getGameId() && !strcmp(g_director->getGameId(), "forestiajr"))
++			dv->_directToStage = (flags & 0x08000000) != 0;
++	}
 +	// Le chemin du film est dans les données de l'Xtra : longueur BE32 en 0x10, puis le texte
 +	if (data.size() >= 0x14) {
 +		uint32 len = READ_BE_UINT32(&data[0x10]);
@@ -2228,7 +2838,7 @@ index a83e675ecf..e151590533 100644
 +			while (!dv->_qtAssetPath.empty() && dv->_qtAssetPath.lastChar() == '\0')
 +				dv->_qtAssetPath.deleteLastChar();
 +		}
-+	}
+ 	}
  	return dv;
  }
  
@@ -2240,7 +2850,7 @@ index a83e675ecf..e151590533 100644
  	if (!path.empty())
  		return loadVideo(path);
  	return false;
-@@ -425,10 +444,14 @@ void DigitalVideoCastMember::startVideo() {
+@@ -425,10 +451,14 @@ void DigitalVideoCastMember::startVideo() {
  			_channel->_movieRate = 1.0;
  	}
  
@@ -2257,7 +2867,7 @@ index a83e675ecf..e151590533 100644
  
  	debugC(2, kDebugImages, "STARTING VIDEO %s %d/%d", _filename.c_str(), getMovieCurrentTime(), getMovieTotalTime());
  
-@@ -468,6 +491,9 @@ bool DigitalVideoCastMember::endOfVideo() {
+@@ -468,6 +498,9 @@ bool DigitalVideoCastMember::endOfVideo() {
  	// No decoder or channel means nothing is playing; avoid a null deref.
  	if (!_video || !_channel)
  		return false;
@@ -2267,7 +2877,7 @@ index a83e675ecf..e151590533 100644
  	return (_video->endOfVideo() ||
  			(getMovieCurrentTimeMillis() >= (uint)(_channel->_stopTime*1000/getTimeScale())));
  }
-@@ -564,6 +590,7 @@ uint DigitalVideoCastMember::getTimeScale() {
+@@ -564,6 +597,7 @@ uint DigitalVideoCastMember::getTimeScale() {
  uint DigitalVideoCastMember::getMovieCurrentTime() {
  	if (!_video)
  		return 0;
@@ -2275,7 +2885,7 @@ index a83e675ecf..e151590533 100644
  	int ticks = 1 + ((_video->getTime() * getTimeScale() - 1)/1000);
  	int stamp = MIN<int>(ticks, getMovieTotalTime());
  
-@@ -650,7 +677,12 @@ void DigitalVideoCastMember::setMovieTime(int units) {
+@@ -650,7 +684,12 @@ void DigitalVideoCastMember::setMovieTime(int units) {
  	// movieTime and duration are always in scaling units (1/digitalVideoTimeScale)
  
  	Audio::Timestamp dur = _video->getDuration();
@@ -2311,14 +2921,15 @@ index bef8577884..90f4a4698b 100644
  	bool _emptyFile;
  	FrameRateType _frameRateType;
 diff --git a/engines/director/castmember/filmloop.cpp b/engines/director/castmember/filmloop.cpp
-index 3b700f6a6f..167a11867d 100644
+index 3b700f6a6f..cb0e581e4c 100644
 --- a/engines/director/castmember/filmloop.cpp
 +++ b/engines/director/castmember/filmloop.cpp
-@@ -104,11 +104,17 @@ bool FilmLoopCastMember::isModified() {
+@@ -104,11 +104,18 @@ bool FilmLoopCastMember::isModified() {
  	return false;
  }
  
 +Common::Array<BehaviorElement> FilmLoopCastMember::_pendingBeginSprite;
++Common::Array<BehaviorElement> FilmLoopCastMember::_pendingEndSprite;
 +
  Common::Array<Channel> *FilmLoopCastMember::getSubChannels(Common::Rect &bbox, uint frame) {
  	Common::Rect widgetRect(bbox.width() ? bbox.width() : _initialRect.width(), bbox.height() ? bbox.height() : _initialRect.height());
@@ -2332,7 +2943,7 @@ index 3b700f6a6f..167a11867d 100644
  	if (!_score || frame >= _score->_scoreCache.size()) {
  		warning("FilmLoopCastMember::getSubChannels(): Film loop frame %d requested, only %d available", frame, _score ? _score->_scoreCache.size() : 0);
  		return &_subchannels;
-@@ -131,6 +137,11 @@ Common::Array<Channel> *FilmLoopCastMember::getSubChannels(Common::Rect &bbox, u
+@@ -131,6 +138,11 @@ Common::Array<Channel> *FilmLoopCastMember::getSubChannels(Common::Rect &bbox, u
  			bbox.width(), bbox.height());
  
  	bool needToScale = (bbox.width() != _initialRect.width() || bbox.height() != _initialRect.height());
@@ -2344,13 +2955,31 @@ index 3b700f6a6f..167a11867d 100644
  	float scaleX = 1.0f;
  	float scaleY = 1.0f;
  
-@@ -139,6 +150,24 @@ Common::Array<Channel> *FilmLoopCastMember::getSubChannels(Common::Rect &bbox, u
+@@ -139,6 +151,42 @@ Common::Array<Channel> *FilmLoopCastMember::getSubChannels(Common::Rect &bbox, u
  		scaleY = (float)bbox.height() / _initialRect.height();
  	}
  
 +	// Forestia Junior : un sous-sprite qui apparaît à cette image de la boucle reçoit beginSprite (la pomme croquée
 +	// compte les pommes mangées, sinon la manche ne finit jamais)
 +	if (g_director->gameIsForestia() && g_director->getVersion() < 700 && (int)frame != _lastBeginFrame) {
++		// Forestia Junior : un sous-sprite à comportements qui ne continue pas à cette image reçoit endSprite. Labyrinthe
++		// de Formiland (FJA) : le bouton (BS) pose la boucle « B8ON »... et met V2 à 3 (fourmi arrêtée) ; seul l'endSprite
++		// d'un comportement de la boucle (BehaviorScript 286 « endsprite-bump ») remet V2 à 0 : sans lui, fourmi bloquée
++		if (g_director->getGameId() && !strcmp(g_director->getGameId(), "forestiajr") && _lastBeginFrame >= 0 &&
++				_lastBeginFrame < (int)_score->_scoreCache.size()) {
++			Frame *pf = _score->_scoreCache[_lastBeginFrame];
++			for (uint i = 0; i < pf->_sprites.size(); i++) {
++				Sprite *p = pf->_sprites[i];
++				if (!p || p->_behaviors.empty() || p->_castId.isNull())
++					continue;
++				Sprite *c = i < _score->_scoreCache[frame]->_sprites.size() ? _score->_scoreCache[frame]->_sprites[i] : nullptr;
++				if (c && !c->_castId.isNull() && c->_spriteListIdx == p->_spriteListIdx && (int)frame == _lastBeginFrame + 1)
++					continue;
++				debugC(1, kDebugLoading, "FilmLoopCastMember : boucle %d, image %d, sous-sprite %d : endSprite de %d comportement(s)", _castId, frame, i, p->_behaviors.size());
++				for (auto &b : p->_behaviors)
++					_pendingEndSprite.push_back(b);
++			}
++		}
 +		for (auto &iter : spriteIds) {
 +			Sprite *cur = _score->_scoreCache[frame]->_sprites[iter];
 +			if (cur->_behaviors.empty())
@@ -2369,7 +2998,7 @@ index 3b700f6a6f..167a11867d 100644
  	// copy the sprites in order to the list
  	for (auto &iter : spriteIds) {
  		Sprite src = *_score->_scoreCache[frame]->_sprites[iter];
-@@ -161,6 +190,9 @@ Common::Array<Channel> *FilmLoopCastMember::getSubChannels(Common::Rect &bbox, u
+@@ -161,6 +209,9 @@ Common::Array<Channel> *FilmLoopCastMember::getSubChannels(Common::Rect &bbox, u
  			src._stretch = true;
  
  			debugCN(5, kDebugImages, ", scaled: %d,%d %dx%d", src._startPoint.x, src._startPoint.y, src._width, src._height);
@@ -2379,7 +3008,7 @@ index 3b700f6a6f..167a11867d 100644
  		} else {
  			src._startPoint.x = (src._startPoint.x - _initialRect.left) + bbox.left;
  			src._startPoint.y = (src._startPoint.y - _initialRect.top) + bbox.top;
-@@ -168,6 +200,9 @@ Common::Array<Channel> *FilmLoopCastMember::getSubChannels(Common::Rect &bbox, u
+@@ -168,6 +219,9 @@ Common::Array<Channel> *FilmLoopCastMember::getSubChannels(Common::Rect &bbox, u
  			debugCN(5, kDebugImages, ", no scaling");
  		}
  
@@ -2389,7 +3018,7 @@ index 3b700f6a6f..167a11867d 100644
  		// Film loop frames are constructed as a series of Channels, much like how a normal frame
  		// is rendered by the Score. We don't include a pointer to the current Score here,
  		// that's only for querying the constraint channel which is not used.
-@@ -187,6 +222,8 @@ Common::Array<Channel> *FilmLoopCastMember::getSubChannels(Common::Rect &bbox, u
+@@ -187,6 +241,8 @@ Common::Array<Channel> *FilmLoopCastMember::getSubChannels(Common::Rect &bbox, u
  }
  
  CastMemberID FilmLoopCastMember::getSubChannelSound1(uint frame) {
@@ -2398,7 +3027,7 @@ index 3b700f6a6f..167a11867d 100644
  	if (!_score || frame >= _score->_scoreCache.size()) {
  		warning("FilmLoopCastMember::getSubChannelSound1(): Film loop frame %d requested, only %d available", frame, _score ? _score->_scoreCache.size() : 0);
  		return CastMemberID();
-@@ -196,6 +233,8 @@ CastMemberID FilmLoopCastMember::getSubChannelSound1(uint frame) {
+@@ -196,6 +252,8 @@ CastMemberID FilmLoopCastMember::getSubChannelSound1(uint frame) {
  }
  
  CastMemberID FilmLoopCastMember::getSubChannelSound2(uint frame) {
@@ -2407,7 +3036,7 @@ index 3b700f6a6f..167a11867d 100644
  	if (!_score || frame >= _score->_scoreCache.size()) {
  		warning("FilmLoopCastMember::getSubChannelSound2(): Film loop frame %d requested, only %d available", frame, _score ? _score->_scoreCache.size() : 0);
  		return CastMemberID();
-@@ -229,7 +268,8 @@ void FilmLoopCastMember::load() {
+@@ -229,7 +287,8 @@ void FilmLoopCastMember::load() {
  		filmLoopId = _castId + _cast->_castIDoffset;
  		tag = MKTAG('S', 'C', 'V', 'W');
  		loop = _cast->getResource(tag, filmLoopId);
@@ -2417,7 +3046,7 @@ index 3b700f6a6f..167a11867d 100644
  		for (auto &it : _children) {
  			if (it.tag == MKTAG('S', 'C', 'V', 'W')) {
  				filmLoopId = it.index;
-@@ -252,8 +292,181 @@ void FilmLoopCastMember::load() {
+@@ -252,8 +311,198 @@ void FilmLoopCastMember::load() {
  	if (loop) {
  		debugC(2, kDebugLoading, "****** FilmLoopCastMember::load(): Loading '%s' id: %d, %d bytes", tag2str(tag), filmLoopId, (int)loop->size());
  		_score = new Score(g_director->getCurrentMovie(), false);
@@ -2552,7 +3181,15 @@ index 3b700f6a6f..167a11867d 100644
 +					Common::Rect r = m->getInitialRect();
 +					return ABS(r.width() - sp->_width) <= 1 && ABS(r.height() - sp->_height) <= 1;
 +				};
-+				if (mv && !sizeOk(mv->getCasts()->getValOrDefault(best, nullptr))) {
++				// Forestia Junior : la bibliothèque de la boucle a un TEXTE sous ce numéro (barre du haut, boucle 57 de POTAR,
++				// membres 90 à 93) : c'est lui que la boucle affiche ; on ne va pas chercher une image de même taille ailleurs
++				// (le logo LaserMedia et « daddy » de FJ0 dépassaient dans la bande noire du haut : « rMedia »)
++				CastMember *own = _cast->getCastMember(sp->_castId.member, false);
++				const bool ownText = g_director->getGameId() && !strcmp(g_director->getGameId(), "forestiajr") && own &&
++					(own->_type == kCastText || own->_type == kCastRichText);
++				if (ownText)
++					lib = _cast->_castLibID;
++				else if (mv && !sizeOk(mv->getCasts()->getValOrDefault(best, nullptr))) {
 +					int found = -1;
 +					for (auto &it : *mv->getCasts())
 +						if (sizeOk(it._value)) {
@@ -2568,6 +3205,15 @@ index 3b700f6a6f..167a11867d 100644
 +								break;
 +							}
 +					}
++				}
++				// Forestia : une FORME prise dans une autre bibliothèque n'est pas l'image de la boucle. La boucle « mouche salle »
++				// (F_122, bibliothèque « mouches ») vise le membre 5, vide chez elle : Director ne dessine rien, on prenait la
++				// forme 5 d'INTER (465x370, encre copie) = grand rectangle noir sur l'atelier (vues « 4 » et « 5D »)
++				if (g_director->getGameId() && !strcmp(g_director->getGameId(), "forestia") && mv && lib != _cast->_castLibID) {
++					Cast *c = mv->getCasts()->getValOrDefault(lib, nullptr);
++					CastMember *m = c ? c->getCastMember(sp->_castId.member, false) : nullptr;
++					if (m && m->_type == kCastShape)
++						lib = _cast->_castLibID;
 +				}
 +				sp->_castId = CastMemberID(sp->_castId.member, lib);
 +			}
@@ -2601,7 +3247,7 @@ index 3b700f6a6f..167a11867d 100644
  		warning("FilmLoopCastMember::load(): Film loop not found");
  	}
 diff --git a/engines/director/castmember/filmloop.h b/engines/director/castmember/filmloop.h
-index f847a6e283..c7b442eed7 100644
+index f847a6e283..3a4f16c757 100644
 --- a/engines/director/castmember/filmloop.h
 +++ b/engines/director/castmember/filmloop.h
 @@ -24,6 +24,7 @@
@@ -2612,13 +3258,15 @@ index f847a6e283..c7b442eed7 100644
  
  namespace Director {
  
-@@ -45,6 +46,10 @@ public:
+@@ -45,6 +46,12 @@ public:
  	//Graphics::MacWidget *createWidget(Common::Rect &bbox, Channel *channel, SpriteType spriteType) override;
  
  	virtual Common::Array<Channel> *getSubChannels(Common::Rect &bbox, uint frame);
 +
 +	// comportements des sous-sprites qui commencent (beginSprite), exécutés par Score::step (Forestia Junior : pommes)
 +	static Common::Array<BehaviorElement> _pendingBeginSprite;
++	// ... et ceux qui finissent (endSprite), Forestia Junior : fin du rebond sur un bouton du labyrinthe (B8ON...)
++	static Common::Array<BehaviorElement> _pendingEndSprite;
 +	int _lastBeginFrame = -1;
  	virtual CastMemberID getSubChannelSound1(uint frame);
  	virtual CastMemberID getSubChannelSound2(uint frame);
@@ -2711,7 +3359,7 @@ index b29aa879e1..7313f7dfaf 100644
  	if (dithered) {
  		dithered->free();
 diff --git a/engines/director/castmember/sound.cpp b/engines/director/castmember/sound.cpp
-index 4c4f6defa6..b517ff4707 100644
+index 4c4f6defa6..3b8342383a 100644
 --- a/engines/director/castmember/sound.cpp
 +++ b/engines/director/castmember/sound.cpp
 @@ -88,7 +88,7 @@ void SoundCastMember::load() {
@@ -2723,6 +3371,22 @@ index 4c4f6defa6..b517ff4707 100644
  		for (auto &it : _children) {
  			if (it.tag == MKTAG('s', 'n', 'd', ' ')) {
  				sndId = it.index;
+@@ -133,7 +133,14 @@ void SoundCastMember::load() {
+ 
+ 					sndData->read(cuePointName, 32);
+ 					cuePointName[31] = '\0';
+-					_cuePointNames.push_back(cuePointName);
++					// le nom est une chaîne Pascal (octet de longueur en tête) : sans ce retrait, « \x06foudre »
++					// n'était jamais égal à "foudre" (Forestia F_332, la foudre de la tour, on cuePassed)
++					if ((byte)cuePointName[0] < 32) {
++						uint len = MIN<uint>((byte)cuePointName[0], 30);
++						_cuePointNames.push_back(Common::String(cuePointName + 1, len));
++					} else {
++						_cuePointNames.push_back(cuePointName);
++					}
+ 
+ 					debugC(2, kDebugLoading, "    Cue point %d: %d (%s) in sound cast member %d", i, cuePoint, cuePointName, _castId);
+ 				}
 diff --git a/engines/director/castmember/text.cpp b/engines/director/castmember/text.cpp
 index f31db9ceb8..dce1e4c335 100644
 --- a/engines/director/castmember/text.cpp
@@ -2783,7 +3447,7 @@ index a60dd43d94..959c1e67e1 100644
  	{ nullptr, nullptr },
  };
 diff --git a/engines/director/channel.cpp b/engines/director/channel.cpp
-index 83b8687934..a7f6721942 100644
+index 83b8687934..01a301b810 100644
 --- a/engines/director/channel.cpp
 +++ b/engines/director/channel.cpp
 @@ -19,11 +19,14 @@
@@ -3236,7 +3900,20 @@ index 83b8687934..a7f6721942 100644
  }
  
  bool Channel::isMatteBoxIntersect(Channel *channel) {
-@@ -535,6 +842,30 @@ void Channel::setClean(Sprite *nextSprite, bool partial) {
+@@ -483,7 +790,11 @@ void Channel::setCast(CastMemberID memberID) {
+ 
+ 	// If the new cast member is a film loop, adjust _startPoint so the sprite
+ 	// stays at the same visual position regardless of registration offset changes.
+-	if (hasChanged && _sprite->_cast && _sprite->_cast->_type == kCastFilmLoop) {
++	// Forestia 1 : PAS de compensation. La sirène (F_132, sprite 54) change de boucle à chaque direction (membres 1-4,
++	// tailles différentes, point d'alignement au centre) ; le jeu teste ses couloirs sur the loc : Director garde le loc,
++	// la compensation le décalait de 10 à 15 px à chaque virage (sirène coincée hors des couloirs, dérive en tournant)
++	if (hasChanged && _sprite->_cast && _sprite->_cast->_type == kCastFilmLoop &&
++			!(g_director->getGameId() && !strcmp(g_director->getGameId(), "forestia"))) {
+ 		Common::Rect newBbox = getBbox();
+ 		_sprite->_startPoint.x += oldBbox.left - newBbox.left;
+ 		_sprite->_startPoint.y += oldBbox.top - newBbox.top;
+@@ -535,6 +846,30 @@ void Channel::setClean(Sprite *nextSprite, bool partial) {
  		if (_sprite->_puppet || _sprite->_autoPuppet || (!nextSprite->isQDShape() && partial)) {
  			// Updating scripts, etc. does not require a full re-render
  			_sprite->_scriptId = nextSprite->_scriptId;
@@ -3267,7 +3944,7 @@ index 83b8687934..a7f6721942 100644
  		} else {
  			previousCastId = _sprite->_castId;
  			replaceSprite(nextSprite);
-@@ -671,6 +1002,20 @@ void Channel::replaceSprite(Sprite *nextSprite) {
+@@ -671,6 +1006,20 @@ void Channel::replaceSprite(Sprite *nextSprite) {
  		if (nextSprite->_cast && nextSprite->_cast->_type == kCastFilmLoop) {
  			_filmLoopFrame = 1;
  		}
@@ -3288,7 +3965,7 @@ index 83b8687934..a7f6721942 100644
  	}
  
  	_sprite->replaceFrom(nextSprite);
-@@ -696,9 +1041,15 @@ void Channel::setDirty() {
+@@ -696,9 +1045,15 @@ void Channel::setDirty() {
  void Channel::setPosition(int x, int y, bool force) {
  	Common::Point newPos(x, y);
  	if (_constraint > 0 && _score && _constraint <= _score->_channels.size()) {
@@ -3483,10 +4160,10 @@ index 265a6930cd..8195b0c77d 100644
  	WINDEMO1("barbpauper", "Demo", "PPDemo.exe", "dde8ac96c47b16cb802a38feb1f1df19", 2519617, 900),
  
 diff --git a/engines/director/director.cpp b/engines/director/director.cpp
-index 7857289f15..9acc156eb5 100644
+index 7857289f15..711ffc376c 100644
 --- a/engines/director/director.cpp
 +++ b/engines/director/director.cpp
-@@ -19,15 +19,22 @@
+@@ -19,15 +19,24 @@
   *
   */
  
@@ -3500,8 +4177,10 @@ index 7857289f15..9acc156eb5 100644
 +#include "common/fs.h"
 +#include "graphics/palette.h"
 +#include "image/png.h"
++#include "image/bmp.h"
  #include "common/debug-channels.h"
  #include "common/tokenizer.h"
++#include "audio/mixer.h"
  
  #include "graphics/macgui/macwindowmanager.h"
  #include "graphics/wincursor.h"
@@ -3509,7 +4188,7 @@ index 7857289f15..9acc156eb5 100644
  
  #include "director/director.h"
  #include "director/debugger.h"
-@@ -36,6 +43,12 @@
+@@ -36,6 +45,12 @@
  #include "director/movie.h"
  #include "director/picture.h"
  #include "director/score.h"
@@ -3522,7 +4201,7 @@ index 7857289f15..9acc156eb5 100644
  #include "director/sound.h"
  #include "director/window.h"
  #include "director/lingo/lingo-profiler.h"
-@@ -51,6 +64,9 @@
+@@ -51,6 +66,9 @@
  
  namespace Director {
  
@@ -3532,7 +4211,7 @@ index 7857289f15..9acc156eb5 100644
  DirectorEngine *g_director;
  
  DirectorEngine::DirectorEngine(OSystem *syst, const DirectorGameDescription *gameDesc) : Engine(syst), _gameDescription(gameDesc) {
-@@ -162,6 +178,15 @@ DirectorEngine::DirectorEngine(OSystem *syst, const DirectorGameDescription *gam
+@@ -162,6 +180,15 @@ DirectorEngine::DirectorEngine(OSystem *syst, const DirectorGameDescription *gam
  }
  
  DirectorEngine::~DirectorEngine() {
@@ -3548,7 +4227,7 @@ index 7857289f15..9acc156eb5 100644
  	delete _lingo;
  	delete _lingoProfiler;
  
-@@ -263,7 +288,1224 @@ void renderPendingWindow() { }
+@@ -263,7 +290,1370 @@ void renderPendingWindow() { }
  }
  #endif
  
@@ -3692,44 +4371,153 @@ index 7857289f15..9acc156eb5 100644
 +// bouton iOS d'un outil (rang dans la liste partagée) = clic sur l'outil masqué du jeu : survol puis appui, comme un doigt
 +// Forestia : touches d'écran (rangs 22 à 27 de la liste des boutons iOS) : flèches, Espace, Tab
 +static const int kSondeKeyBase = 22;
-+static uint32 s_sondeKeyStart = 0;	// début de l'appui d'une touche d'écran (garde-fou de répétition)
++static const int kSondeKeyCount = 6;
 +// relâchement différé : un tapotement très bref (iPhone) doit durer assez pour que le jeu voie la touche à son
 +// prochain exitFrame (Révoltozoo J4 : keyDown met V19, un keyUp immédiat le remettait à 0 avant que Kik bouge)
-+static Common::KeyState s_sondeUpKey;
-+static uint32 s_sondeUpAt = 0;
 +static const uint32 kSondeMinPress = 60;	// au moins une image du jeu, moins que sa répétition (3 images)
 +static const char *const kSondeKeys[] = {"k_left", "k_up", "k_down", "k_right", "k_space", "k_tab"};
++// chaque touche d'écran a son propre état : plusieurs doigts = plusieurs touches maintenues (diagonale, flèche + Espace)
++struct SondeScreenKey {
++	bool held = false;	// doigt posé (appui maintenu, répété)
++	uint32 start = 0;	// début de l'appui, 0 = touche libre
++	uint32 next = 0;	// prochaine répétition
++	uint32 upAt = 0;	// relâchement différé (0 = aucun)
++};
++static SondeScreenKey s_sondeKeys[kSondeKeyCount];
++// Forestia, sirène (F_132/F_133) : Espace à bascule (un appui = nage rapide jusqu'au prochain appui). Le jeu remet sa
++// vitesse rapide (GV3) à 0 à CHAQUE relâchement de touche : tant que la bascule est mise, Espace est redonnée après
++// chaque relâchement (comme un doigt resté sur la barre d'espace)
++static bool s_sondeSpaceToggleMode = false;
++static bool s_sondeSpaceToggle = false;
++
++static void sondePushKey(int k, bool down, bool repeat = false) {
++	static const Common::KeyCode codes[] = {Common::KEYCODE_LEFT, Common::KEYCODE_UP, Common::KEYCODE_DOWN, Common::KEYCODE_RIGHT,
++		Common::KEYCODE_SPACE, Common::KEYCODE_TAB};
++	static const uint16 asciis[] = {0, 0, 0, 0, ' ', 9};
++	Common::Event e;
++	e.type = down ? Common::EVENT_KEYDOWN : Common::EVENT_KEYUP;
++	e.kbd = Common::KeyState(codes[k], asciis[k]);
++	e.kbdRepeat = repeat;
++	g_system->getEventManager()->pushEvent(e);
++}
++
++// une touche vient d'être relâchée : le jeu (keyUp qui ne regarde pas laquelle, Révoltozoo J1 / J4) oublie aussi
++// celles qui restent enfoncées ; on les lui redonne aussitôt, comme un clavier dont on n'a levé qu'un doigt
++static void sondeRepressHeld(uint32 now) {
++	int last = -1;
++	for (int j = 0; j < kSondeKeyCount; j++)
++		if (s_sondeKeys[j].held && !s_sondeKeys[j].upAt && (last < 0 || s_sondeKeys[j].start >= s_sondeKeys[last].start))
++			last = j;
++	if (last >= 0) {
++		sondePushKey(last, true, true);
++		s_sondeKeys[last].next = now + 80;
++	}
++	if (s_sondeSpaceToggle && last >= 0 && last < 4)	// nage rapide seulement tant qu'une flèche est tenue
++		sondePushKey(4, true, true);
++}
++
++void DirectorEngine::sondeKeysChanged() {
++	_sondeKeyHeld = false;
++	for (int k = 0; k < kSondeKeyCount; k++)
++		if (s_sondeKeys[k].start)
++			_sondeKeyHeld = true;
++}
++
++// boutons changés pendant un appui : aucune touche ne doit rester enfoncée
++void DirectorEngine::sondeReleaseAllKeys() {
++	for (int k = 0; k < kSondeKeyCount; k++) {
++		if (s_sondeKeys[k].start)
++			sondePushKey(k, false);
++		s_sondeKeys[k] = SondeScreenKey();
++	}
++	s_sondeSpaceToggle = false;
++	sondeKeysChanged();
++}
++
++void DirectorEngine::sondeKeysTick(uint32 now) {
++	bool released = false;
++	for (int k = 0; k < kSondeKeyCount; k++) {
++		SondeScreenKey &s = s_sondeKeys[k];
++		if (s.upAt && now >= s.upAt) {
++			s = SondeScreenKey();
++			sondePushKey(k, false);
++			released = true;
++			continue;
++		}
++		// garde-fou : une touche d'écran (Espace, Tab) ne se répète pas plus de 20 s sans relâchement ; pas les flèches
++		// (la sirène nage tant que le doigt est sur le pavé ; le pavé iOS relâche toujours, même toucher annulé)
++		if (s.held && k >= 4 && now - s.start > 20000)
++			s.held = false;
++	}
++	if (released) {
++		sondeKeysChanged();
++		sondeRepressHeld(now);
++	}
++	// répétition : seulement la dernière touche enfoncée (comme un clavier), les autres restent enfoncées pour le jeu
++	int last = -1;
++	for (int k = 0; k < kSondeKeyCount; k++)
++		if (s_sondeKeys[k].held && !s_sondeKeys[k].upAt && (last < 0 || s_sondeKeys[k].start >= s_sondeKeys[last].start))
++			last = k;
++	if (last >= 0 && now >= s_sondeKeys[last].next) {
++		// Espace à bascule (sirène) : c'est Espace qui se répète, comme au clavier quand on l'enfonce après la flèche
++		// (chaque répétition d'une flèche remet la vitesse du jeu à 10 : la nage rapide n'aurait jamais lieu)
++		sondePushKey((s_sondeSpaceToggle && last < 4) ? 4 : last, true, true);
++		s_sondeKeys[last].next = now + 80;
++	}
++}
 +
 +void DirectorEngine::sondeToolCommand(int index, int state) {
-+	if (index >= kSondeKeyBase && index < kSondeKeyBase + 6) {
-+		static const Common::KeyCode codes[] = {Common::KEYCODE_LEFT, Common::KEYCODE_UP, Common::KEYCODE_DOWN, Common::KEYCODE_RIGHT,
-+			Common::KEYCODE_SPACE, Common::KEYCODE_TAB};
-+		static const uint16 asciis[] = {0, 0, 0, 0, ' ', 9};
-+		Common::Event e;
-+		e.kbd = Common::KeyState(codes[index - kSondeKeyBase], asciis[index - kSondeKeyBase]);
++	if (index >= kSondeKeyBase && index < kSondeKeyBase + kSondeKeyCount) {
++		const int k = index - kSondeKeyBase;
++		SondeScreenKey &s = s_sondeKeys[k];
++		const uint32 now = g_system->getMillis();
++		if (k == 4 && s_sondeSpaceToggleMode) {
++			// sirène : Espace à bascule ; le relâchement du bouton ne compte pas
++			if (state == 2)
++				return;
++			s_sondeSpaceToggle = !s_sondeSpaceToggle;
++			if (s_sondeSpaceToggle) {
++				bool arrow = false;	// pas de flèche tenue : la bascule attend la prochaine flèche (la sirène ne part pas seule)
++				for (int j = 0; j < 4; j++)
++					arrow = arrow || (s_sondeKeys[j].held && !s_sondeKeys[j].upAt);
++				if (arrow)
++					sondePushKey(4, true);
++				s.start = now ? now : 1;
++				s.held = false;
++				s.upAt = 0;
++			} else {
++				s = SondeScreenKey();
++				sondePushKey(4, false);
++				sondeRepressHeld(now);	// le relâchement arrête la sirène : la flèche tenue est redonnée
++			}
++			sondeKeysChanged();
++			debug("sonde : Espace à bascule : %s", s_sondeSpaceToggle ? "mise" : "levée");
++			return;
++		}
 +		if (state == 2) {
-+			e.type = Common::EVENT_KEYUP;
-+			_sondeKeyHeld = false;
-+			uint32 held = g_system->getMillis() - s_sondeKeyStart;
-+			if (held < kSondeMinPress) {
-+				s_sondeUpKey = e.kbd;
-+				s_sondeUpAt = s_sondeKeyStart + kSondeMinPress;
-+				debug("sonde : touche %s relâchée trop vite, relâchement différé", kSondeKeys[index - kSondeKeyBase]);
++			if (!s.start || (s.upAt && !s.held))
++				return;	// déjà relâchée (boutons changés pendant l'appui, ou simple appui)
++			if (now - s.start < kSondeMinPress) {
++				s.held = false;
++				s.upAt = s.start + kSondeMinPress;
++				debug("sonde : touche %s relâchée trop vite, relâchement différé", kSondeKeys[k]);
 +				return;
 +			}
++			s = SondeScreenKey();
++			sondePushKey(k, false);
++			sondeKeysChanged();
++			sondeRepressHeld(now);
 +		} else {
-+			e.type = Common::EVENT_KEYDOWN;
-+			_sondeHeldKey = e.kbd;
-+			_sondeKeyHeld = state == 1;
-+			_sondeKeyNext = g_system->getMillis() + 350;
-+			s_sondeKeyStart = g_system->getMillis();
++			sondePushKey(k, true);
++			if (s_sondeSpaceToggle && k < 4)
++				sondePushKey(4, true, true);	// Espace à bascule : la nouvelle flèche nage vite elle aussi
++			s.start = now ? now : 1;
++			s.next = now + 350;
++			s.held = state == 1;
++			s.upAt = state == 0 ? now + kSondeMinPress : 0;	// simple appui : relâché après la durée minimale
++			sondeKeysChanged();
 +		}
-+		g_system->getEventManager()->pushEvent(e);
-+		if (state == 0) {	// simple appui : relâché après la durée minimale
-+			s_sondeUpKey = e.kbd;
-+			s_sondeUpAt = g_system->getMillis() + kSondeMinPress;
-+		}
-+		debug("sonde : touche %s (%d)", kSondeKeys[index - kSondeKeyBase], state);
++		debug("sonde : touche %s (%d)", kSondeKeys[k], state);
 +		return;
 +	}
 +	const int t = index - kSondeDirToolBase;
@@ -3853,16 +4641,12 @@ index 7857289f15..9acc156eb5 100644
 +		tools = "k_left,k_up,k_down,k_right,k_space";
 +	if (tools != _sondeLastTools) {
 +		_sondeLastTools = tools;
++		s_sondeSpaceToggleMode = !strcmp(getGameId(), "forestia") && !tools.empty();
 +		ConfMan.set("album_tools", tools, Common::ConfigManager::kTransientDomain);
 +		debug(1, "sonde : touches '%s'", tools.c_str());
-+		// boutons changés pendant un appui : la touche ne doit pas rester enfoncée
-+		if (_sondeKeyHeld) {
-+			Common::Event e;
-+			e.type = Common::EVENT_KEYUP;
-+			e.kbd = _sondeHeldKey;
-+			g_system->getEventManager()->pushEvent(e);
-+			_sondeKeyHeld = false;
-+		}
++		// boutons changés pendant un appui : les touches ne doivent pas rester enfoncées
++		if (_sondeKeyHeld)
++			sondeReleaseAllKeys();
 +	}
 +}
 +
@@ -3971,9 +4755,11 @@ index 7857289f15..9acc156eb5 100644
 +		ConfMan.setInt("album_kb_focus_y", focusY, Common::ConfigManager::kTransientDomain);
 +		g_system->setFeatureState(OSystem::kFeatureVirtualKeyboard, true);
 +		_sondeKeyboardOn = true;
++		debug("sonde : clavier iOS OUVERT (champ %d,%d-%d,%d)", field.left, field.top, field.right, field.bottom);
 +	} else if (!inSave && _sondeKeyboardOn) {
 +		g_system->setFeatureState(OSystem::kFeatureVirtualKeyboard, false);
 +		_sondeKeyboardOn = false;
++		debug("sonde : clavier iOS FERMÉ (plus de champ de saisie)");
 +	}
 +#endif
 +}
@@ -4042,28 +4828,14 @@ index 7857289f15..9acc156eb5 100644
 +}
 +
 +void DirectorEngine::sondeTick() {
++	if (_sondeLent > 0)
++		g_system->delayMillis(_sondeLent);
 +	static const char *dir = getenv("SONDE_SHOT_DIR");
 +	static uint32 lastShot = 0, shotNo = 0;
 +	static int32 cmdPos = 0;
 +	uint32 now = g_system->getMillis();
-+	// garde-fou : une touche d'écran ne se répète pas plus de 20 s sans relâchement
-+	if (s_sondeUpAt && now >= s_sondeUpAt) {
-+		s_sondeUpAt = 0;
-+		Common::Event e;
-+		e.type = Common::EVENT_KEYUP;
-+		e.kbd = s_sondeUpKey;
-+		g_system->getEventManager()->pushEvent(e);
-+	}
-+	if (_sondeKeyHeld && now - s_sondeKeyStart > 20000)
-+		_sondeKeyHeld = false;
-+	if (_sondeKeyHeld && now >= _sondeKeyNext) {
-+		Common::Event e;
-+		e.type = Common::EVENT_KEYDOWN;
-+		e.kbd = _sondeHeldKey;
-+		e.kbdRepeat = true;
-+		g_system->getEventManager()->pushEvent(e);
-+		_sondeKeyNext = now + 80;
-+	}
++	// touches d'écran : relâchements différés, répétition, garde-fou de 20 s
++	sondeKeysTick(now);
 +	static uint32 lastTabs = 0;
 +	if (now - lastTabs >= 250) {
 +		lastTabs = now;
@@ -4156,17 +4928,26 @@ index 7857289f15..9acc156eb5 100644
 +				"end if");
 +			int part = g_lingo->_globalvars.getValOrDefault("gSondeAutoOK").asInt();
 +			bool ok = part > 0;
++			bool changed = false;
 +			if (ok) {
 +				Common::String txt = g_lingo->_globalvars.getValOrDefault("gSondeRZText").asString();
 +				for (uint k = 0; k < txt.size(); k++)
 +					if (txt[k] == '\r' || txt[k] == '\n')
 +						txt.setChar('|', k);	// une seule ligne dans la configuration
-+				ConfMan.set(Common::String::format("rz_partie_%d", part), txt, Common::ConfigManager::kApplicationDomain);
-+				ConfMan.flushToDisk();
++				// relevé toutes les 5 s, écrit seulement s'il a changé : un arrêt brutal (plantage, app tuée sans passer par
++				// l'arrière-plan) ne perd plus qu'au plus 5 s (avec 1 min, l'animal libéré juste avant était perdu)
++				static Common::String rzLast;
++				const Common::String key = Common::String::format("rz_partie_%d", part);
++				changed = txt != rzLast || !ConfMan.hasKey(key, Common::ConfigManager::kApplicationDomain);
++				if (changed) {
++					rzLast = txt;
++					ConfMan.set(key, txt, Common::ConfigManager::kApplicationDomain);
++					ConfMan.flushToDisk();
++				}
 +			}
-+			autoNext = now + (ok ? 60000 : 10000);
++			autoNext = now + (ok ? 5000 : 10000);
 +			forcedOk = forcedOk || ok;
-+			if (ok)
++			if (ok && (changed || forced))
 +				debug("sonde : sauvegarde automatique Révoltozoo (%s)", mname.c_str());
 +		}
 +		if (page5 && autoNext && now >= autoNext) {
@@ -4326,13 +5107,22 @@ index 7857289f15..9acc156eb5 100644
 +		Graphics::Surface *scr = g_system->lockScreen();
 +		if (scr) {
 +			Common::DumpFile f;
-+			Common::String fname = snapName.empty() ? Common::String::format("%s/shot_%04u.png", dir, shotNo++) : Common::String::format("%s/%s.png", dir, snapName.c_str());
++#ifdef USE_PNG
++			const char *ext = "png";
++#else
++			const char *ext = "bmp";	// version iOS (sans libpng) : capture en BMP
++#endif
++			Common::String fname = snapName.empty() ? Common::String::format("%s/shot_%04u.%s", dir, shotNo++, ext) : Common::String::format("%s/%s.%s", dir, snapName.c_str(), ext);
 +			snapName.clear();
 +			if (f.open(Common::Path(fname))) {
 +				byte pal[768];
 +				if (scr->format.bytesPerPixel == 1)
 +					g_system->getPaletteManager()->grabPalette(pal, 0, 256);
++#ifdef USE_PNG
 +				Image::writePNG(f, *scr, scr->format.bytesPerPixel == 1 ? pal : nullptr);
++#else
++				Image::writeBMP(f, *scr, scr->format.bytesPerPixel == 1 ? pal : nullptr);
++#endif
 +			}
 +			g_system->unlockScreen();
 +		}
@@ -4517,10 +5307,16 @@ index 7857289f15..9acc156eb5 100644
 +					g_system->getEventManager()->pushEvent(e);
 +				}
 +				debug("sonde : %s", l.c_str());
++			} else if (l.hasPrefix("kbstate")) {
++				// Sonde : état du clavier virtuel (iOS) : affiché par le système, et voulu par la sonde
++				debug("sonde : clavier affiché = %d (voulu %d, champ %d,%d-%d,%d)", g_system->getFeatureState(OSystem::kFeatureVirtualKeyboard) ? 1 : 0,
++					_sondeKeyboardOn ? 1 : 0, _sondeKbField.left, _sondeKbField.top, _sondeKbField.right, _sondeKbField.bottom);
 +			} else if (l.hasPrefix("itouch ")) {
 +				// Sonde : doigt simulé par le backend iOS du simulateur (« itouch B|M|E|T x y », coordonnées du jeu),
 +				// qui passe par le vrai chemin des touchers iOS (gestes, file d'événements de la vue)
-+				ConfMan.set("album_fake_touch", l.substr(7), Common::ConfigManager::kTransientDomain);
++				// file d'attente (« | ») : plusieurs lignes lues dans le même tour ne s'écrasent pas
++				const Common::String prev = ConfMan.hasKey("album_fake_touch", Common::ConfigManager::kTransientDomain) ? ConfMan.get("album_fake_touch", Common::ConfigManager::kTransientDomain) : Common::String();
++				ConfMan.set("album_fake_touch", prev.empty() ? l.substr(7) : prev + "|" + l.substr(7), Common::ConfigManager::kTransientDomain);
 +				debug("sonde : %s", l.c_str());
 +			} else if (sscanf(l.c_str(), "tbegin %d %d", &x, &y) == 2 || sscanf(l.c_str(), "tend %d %d", &x, &y) == 2) {
 +				// Sonde : contact du doigt exactement comme la couche iOS (début / fin marqués)
@@ -4655,6 +5451,25 @@ index 7857289f15..9acc156eb5 100644
 +				}
 +			} else if (l.hasPrefix("snap ")) {
 +				snapName = l.substr(5);
++			} else if (l.hasPrefix("kdown ") || l.hasPrefix("kup ")) {
++				// Sonde : touche maintenue (« kdown right » ... « kup right »), pour les jeux qui lisent la touche enfoncée
++				const bool down = l.hasPrefix("kdown ");
++				Common::String n = l.substr(down ? 6 : 4);
++				Common::KeyState ks;
++				if (n == "up") ks = Common::KeyState(Common::KEYCODE_UP);
++				else if (n == "down") ks = Common::KeyState(Common::KEYCODE_DOWN);
++				else if (n == "left") ks = Common::KeyState(Common::KEYCODE_LEFT);
++				else if (n == "right") ks = Common::KeyState(Common::KEYCODE_RIGHT);
++				else if (n == "space") ks = Common::KeyState(Common::KEYCODE_SPACE, 32);
++				else if (n == "tab") ks = Common::KeyState(Common::KEYCODE_TAB, 9);
++				else if (n == "return") ks = Common::KeyState(Common::KEYCODE_RETURN, 13);
++				if (ks.keycode != Common::KEYCODE_INVALID) {
++					Common::Event e;
++					e.type = down ? Common::EVENT_KEYDOWN : Common::EVENT_KEYUP;
++					e.kbd = ks;
++					g_system->getEventManager()->pushEvent(e);
++				}
++				debug("sonde : %s", l.c_str());
 +			} else if (l.hasPrefix("type ") || l.hasPrefix("key ")) {
 +				// Sonde : frappe au clavier (« type le mainteneur », « key return|backspace|up|down|left|right|escape »)
 +				Common::Array<Common::KeyState> keys;
@@ -4674,6 +5489,7 @@ index 7857289f15..9acc156eb5 100644
 +					else if (n == "left") kc = Common::KEYCODE_LEFT;
 +					else if (n == "right") kc = Common::KEYCODE_RIGHT;
 +					else if (n == "space") { kc = Common::KEYCODE_SPACE; ascii = 32; }
++					else if (n == "tab") { kc = Common::KEYCODE_TAB; ascii = 9; }
 +					if (kc != Common::KEYCODE_INVALID)
 +						keys.push_back(Common::KeyState(kc, ascii));
 +				}
@@ -4689,6 +5505,15 @@ index 7857289f15..9acc156eb5 100644
 +				// Sonde : commande du débogueur du moteur (ex. « dbg disasm all »)
 +				debug("sonde : %s", l.c_str());
 +				g_debugger->sondeCommand(l.substr(4).c_str());
++			} else if (sscanf(l.c_str(), "lent %d", &x) == 1) {
++				// Sonde : chaque tour du moteur dure x ms de plus (machine surchargée) ; le mixeur, lui, continue
++				_sondeLent = x;
++				debug("sonde : lent %d", x);
++			} else if (sscanf(l.c_str(), "mixpause %d", &x) == 1) {
++				// Sonde : mixeur suspendu (1) ou repris (0) sans geler le jeu : simule un mixeur affamé ou arrêté
++				// (vidéo dont la piste audio maître n'avance plus)
++				g_system->getMixer()->pauseAll(x != 0);
++				debug("sonde : mixpause %d", x);
 +			} else if (l == "suspend") {
 +				// Sonde : simule la mise en arrière-plan sur iPhone (sauvegarde immédiate + partie retenue pour la reprise)
 +				debug("sonde : suspend");
@@ -4773,7 +5598,7 @@ index 7857289f15..9acc156eb5 100644
  	debug("Starting v%d Director game", getVersion());
  
  	// We want to avoid GUI errors for buildbot, because they hang it
-@@ -391,6 +1633,12 @@ Common::Error DirectorEngine::run() {
+@@ -391,6 +1781,12 @@ Common::Error DirectorEngine::run() {
  		DT::renderPendingWindow();
  
  		draw();
@@ -4786,7 +5611,7 @@ index 7857289f15..9acc156eb5 100644
  		while (!_windowsToForget.empty()) {
  			Window *window = _windowsToForget.back();
  			_windowsToForget.pop_back();
-@@ -451,8 +1699,15 @@ Common::String DirectorEngine::getEXEName() const {
+@@ -451,8 +1847,15 @@ Common::String DirectorEngine::getEXEName() const {
  void DirectorEngine::parseOptions() {
  	_options.startMovie.startFrame = -1;
  
@@ -4804,16 +5629,17 @@ index 7857289f15..9acc156eb5 100644
  	Common::StringTokenizer tok(ConfMan.get("start_movie"), ",");
  
 diff --git a/engines/director/director.h b/engines/director/director.h
-index 82b393d4d0..f277fdbf57 100644
+index 82b393d4d0..e57e11b7b6 100644
 --- a/engines/director/director.h
 +++ b/engines/director/director.h
-@@ -157,6 +157,15 @@ const int SCALE_THRESHOLD = 0x100;
+@@ -157,6 +157,16 @@ const int SCALE_THRESHOLD = 0x100;
  
  class DirectorEngine : public ::Engine {
  public:
 +	bool gameIsAlbert4();	// Sonde Ernest 4/5
 +	bool gameIsAlbert5();
 +	bool gameIsForestia();	// Forestia, Forestia Junior, Forestia Révoltozoo (Daddyoak)
++	bool sondeTouchActive() const;	// doigt posé, ou relâché il y a moins de 600 ms (touchers iOS, pas la souris)
 +	void sondeForestiaLayout();
 +	void sondeForestiaKeys(Movie *movie);
 +	Common::Rect _sondeFoCrop, _sondeFoPending;
@@ -4823,7 +5649,7 @@ index 82b393d4d0..f277fdbf57 100644
  	DirectorEngine(OSystem *syst, const DirectorGameDescription *gameDesc);
  	~DirectorEngine() override;
  
-@@ -291,6 +300,43 @@ public:
+@@ -291,8 +301,51 @@ public:
  
  protected:
  	Common::Error run() override;
@@ -4839,10 +5665,11 @@ index 82b393d4d0..f277fdbf57 100644
 +	// masqués, outils en boutons iOS dans la bande de gauche)
 +	void sondeUpdateLayout();
 +	void sondeToolCommand(int index, int state = 0);
-+	// Forestia : touche d'écran maintenue (répétée par sondeTick)
-+	Common::KeyState _sondeHeldKey;
-+	bool _sondeKeyHeld = false;
-+	uint32 _sondeKeyNext = 0;
++	// Forestia : touches d'écran, chacune maintenue indépendamment (répétées par sondeTick)
++	void sondeKeysTick(uint32 now);
++	void sondeKeysChanged();
++	void sondeReleaseAllKeys();
++	bool _sondeKeyHeld = false;	// au moins une touche d'écran enfoncée (recadrage figé)
 +	Common::Array<int> _sondeToolChannels;	// rang dans la liste des outils iOS -> piste de l'outil (0 = absent)
 +	Common::String _sondeLastCrop, _sondeLastTools;
 +	Common::Array<int> _sondeTabChannels;	// rang dans album_tabs -> piste de l'onglet
@@ -4866,8 +5693,15 @@ index 82b393d4d0..f277fdbf57 100644
 +	Common::Event _sondePendingDown;
  
  public:
++	// Révoltozoo au doigt : clic synthétique (appui + relâchement) au point p, delayMs plus tard ; needChannel : piste de
++	// l'objet « pris » ; si le relâchement l'a déjà posé (piste cachée entre-temps), le clic n'est pas livré
++	void sondeScheduleClick(Common::Point p, uint32 delayMs, uint16 needChannel = 0);
++	uint16 _sondePendingNeedChannel = 0;
++	int _sondeLent = 0;	// sonde « lent n » : ms ajoutées à chaque tour (simulation de surcharge)
  	const DirectorGameDescription *_gameDescription;
-@@ -312,6 +358,7 @@ public:
+ 	Common::HashMap<Common::String, Common::String> _cachedSaveFiles;
+ 	Common::FSNode _gameDataDir;
+@@ -312,6 +365,7 @@ public:
  	bool _vfwPaletteHack;
  
  	uint16 _key;
@@ -4875,7 +5709,7 @@ index 82b393d4d0..f277fdbf57 100644
  	int _keyCode;
  	byte _keyFlags;
  
-@@ -378,6 +425,7 @@ struct DirectorPlotData {
+@@ -378,6 +432,7 @@ struct DirectorPlotData {
  	uint32 backColor;
  	uint32 foreColor;
  	bool applyColor = false;
@@ -4883,7 +5717,7 @@ index 82b393d4d0..f277fdbf57 100644
  
  	// graphics.cpp
  	void setApplyColor();
-@@ -396,7 +444,7 @@ struct DirectorPlotData {
+@@ -396,7 +451,7 @@ struct DirectorPlotData {
  	                                                srf(old.srf), dst(old.dst),
  	                                                destRect(old.destRect), srcPoint(old.srcPoint),
  	                                                colorWhite(old.colorWhite), colorBlack(old.colorBlack),
@@ -4893,7 +5727,7 @@ index 82b393d4d0..f277fdbf57 100644
  			ms = new MacShape(*old.ms);
  		} else {
 diff --git a/engines/director/events.cpp b/engines/director/events.cpp
-index f843756913..793edffc90 100644
+index f843756913..b584951a8e 100644
 --- a/engines/director/events.cpp
 +++ b/engines/director/events.cpp
 @@ -22,6 +22,7 @@
@@ -4904,11 +5738,24 @@ index f843756913..793edffc90 100644
  #include "common/translation.h"
  
  #include "audio/mixer.h"
-@@ -49,7 +50,158 @@ bool DirectorEngine::pollEvent(Common::Event &event) {
+@@ -49,7 +50,188 @@ bool DirectorEngine::pollEvent(Common::Event &event) {
  		event = _injectedEvents.remove_at(0);
  		return true;
  	}
 -	return g_system->getEventManager()->pollEvent(event);
++	if (_sondeHasPendingDown && g_system->getMillis() >= _sondePendingDownAt && _sondePendingNeedChannel) {
++		// Révoltozoo : clic de pose au lever du doigt, mais le relâchement a déjà posé l'objet (piste cachée) : un second
++		// clic le reprendrait (J7 difficile : toucher une case garnie y reprend le carton, BehaviorScript 14)
++		const uint16 c = _sondePendingNeedChannel;
++		_sondePendingNeedChannel = 0;
++		Score *sc = getCurrentMovie() ? getCurrentMovie()->getScore() : nullptr;
++		Channel *ch = sc && c < sc->_channels.size() ? sc->_channels[c] : nullptr;
++		if (!ch || !ch->_visible) {
++			_sondeHasPendingDown = false;
++			_sondePendingUpAfter = false;
++			debug(1, "sonde : Révoltozoo, objet (piste %d) déjà posé au lever du doigt, clic de pose annulé", c);
++		}
++	}
 +	if (_sondeHasPendingDown && g_system->getMillis() >= _sondePendingDownAt) {
 +		_sondeHasPendingDown = false;
 +		event = _sondePendingDown;
@@ -4948,6 +5795,22 @@ index f843756913..793edffc90 100644
 +static const Common::CustomEventType kSondeSynthetic = 0x414C5359;	// 'ALSY'
 +
 +static uint16 s_sondeDownSpriteId = 0;	// D7+: sprite under the mouse at mouseDown (mouseUpOutSide)
++static Common::Point s_sondeDownPos;	// Révoltozoo : point de l'appui (doigt qui glisse un objet « pris »)
++static uint16 s_sondeDownFrame = 0;	// image de l'appui
++static bool s_sondeDownVisible[1024];	// pistes visibles à l'appui
++static uint s_sondeDownCount = 0;
++
++void DirectorEngine::sondeScheduleClick(Common::Point p, uint32 delayMs, uint16 needChannel) {
++	_sondePendingNeedChannel = needChannel;
++	Common::Event e;
++	e.type = Common::EVENT_LBUTTONDOWN;
++	e.mouse = p;
++	e.customType = kSondeSynthetic;
++	_sondePendingDown = e;
++	_sondePendingDownAt = g_system->getMillis() + delayMs;
++	_sondeHasPendingDown = true;
++	_sondePendingUpAfter = true;
++}
 +
 +bool DirectorEngine::sondeTouchFilter(Common::Event &event) {
 +	uint32 now = g_system->getMillis();
@@ -4962,6 +5825,7 @@ index f843756913..793edffc90 100644
 +	}
 +	if (event.type == Common::EVENT_MOUSEMOVE && event.customType == kSondeTouchBegan) {
 +		_sondePendingUpAfter = false;	// un tab en attente est remplacé par le doigt
++		_sondePendingNeedChannel = 0;
 +		_sondeHasDeferredMove = false;
 +		if (_sondeHasPendingUp) {	// relâché précédent pas encore livré : garder l'ordre
 +			_sondeHasPendingUp = false;
@@ -5064,7 +5928,17 @@ index f843756913..793edffc90 100644
  }
  
  bool DirectorEngine::processSysEvents(bool captureClick, bool skipWindowManager) {
-@@ -231,14 +383,17 @@ bool Movie::processSysEvent(Common::Event &event) {
+@@ -117,6 +299,9 @@ bool DirectorEngine::processSysEvents(bool captureClick, bool skipWindowManager)
+ }
+ 
+ void DirectorEngine::processEventQUIT() {
++	// sonde : toute fin de jeu par un événement « quitter » est tracée (sirène de Forestia : retour au lanceur inexpliqué)
++	warning("sonde : ARRÊT du jeu : événement QUIT reçu (film %s, image %d)", getCurrentMovie() ? getCurrentMovie()->getMacName().c_str() : "?",
++		getCurrentMovie() ? getCurrentMovie()->getScore()->getCurrentFrameNum() : -1);
+ 	if (g_lingo->_exitLock) {
+ 		Common::U32String message = _("The game prevents quitting at this moment. Are you sure you want to quit anyway?");
+ 		GUI::MessageDialog dialog(message, _("Yes"), _("No"));
+@@ -231,14 +416,17 @@ bool Movie::processSysEvent(Common::Event &event) {
  				if (g_system->getEventManager()->getButtonState() == 0)
  					return true;
  
@@ -5086,7 +5960,7 @@ index f843756913..793edffc90 100644
  				}
  			} else {
  				if (_lastEnteredChannelId) {
-@@ -258,11 +413,12 @@ bool Movie::processSysEvent(Common::Event &event) {
+@@ -258,11 +446,17 @@ bool Movie::processSysEvent(Common::Event &event) {
  		} else {
  			pos = event.mouse;
  
@@ -5097,10 +5971,15 @@ index f843756913..793edffc90 100644
  				}
  			}
 +			s_sondeDownSpriteId = spriteId;
++			s_sondeDownPos = pos;
++			s_sondeDownFrame = sc->getCurrentFrameNum();
++			s_sondeDownCount = MIN<uint>(sc->_channels.size(), 1024);
++			for (uint c = 0; c < s_sondeDownCount; c++)
++				s_sondeDownVisible[c] = sc->_channels[c] && sc->_channels[c]->_visible;
  
  			// FIXME: Check if these are tracked with the right mouse button
  			_lastEventTime = g_director->getMacTicks();
-@@ -307,6 +463,13 @@ bool Movie::processSysEvent(Common::Event &event) {
+@@ -307,6 +501,13 @@ bool Movie::processSysEvent(Common::Event &event) {
  
  			debugC(3, kDebugEvents, "Movie::processSysEvent(): Button Up @(%d, %d), movie '%s'", pos.x, pos.y, _macName.c_str());
  
@@ -5114,14 +5993,57 @@ index f843756913..793edffc90 100644
  			LEvent ev = kEventMouseUp;
  			// In D5 and up, right mouse clicks don't trigger the mouseUp handler.
  			// They are caught by the rightMouseUp handler only.
-@@ -323,7 +486,65 @@ bool Movie::processSysEvent(Common::Event &event) {
+@@ -323,7 +524,126 @@ bool Movie::processSysEvent(Common::Event &event) {
  				}
  			}
  
 -			result = processInputEvent(ev, 0, pos);
 +			// D7+: released away from the sprite that got the mouseDown → mouseUpOutSide to that sprite first, then
 +			// mouseUp to the sprite under the mouse (Oncle Ernest 4 ropes: drag from a hook, release on a post)
-+			if (g_director->getVersion() >= 700 && ev == kEventMouseUp && s_sondeDownSpriteId && s_sondeDownSpriteId != spriteId)
++			// Forestia Révoltozoo : relâché sur le sprite appuyé, mais couvert entre-temps par un sprite qui suit la souris
++			// (J3 : le tampon pris au mouseDown apparaît sous le pointeur, sprite 100, dont le mouseUp le repose aussitôt) :
++			// Director rend le mouseUp au sprite cliqué, toujours sous le pointeur
++			int upToDown = 0;
++			if (g_director->getVersion() >= 700 && ev == kEventMouseUp && s_sondeDownSpriteId && s_sondeDownSpriteId != spriteId &&
++					g_director->getGameId() && !strcmp(g_director->getGameId(), "revoltozoo")) {
++				Channel *dch = sc->getChannelById(s_sondeDownSpriteId);
++				// ... ou caché par son propre mouseDown (objet « pris » : la pomme de Bob, sprite 80, cède la place au
++				// sprite 115 qui suit la souris et dont le mouseUp la repose) : Director rend aussi le mouseUp au sprite appuyé
++				// ... ou sprite déplaçable qu'on vient de glisser (clé tirée de l'inventaire : au mouseDown elle prend sa grande
++				// image, autrement placée, et le pointeur finit à côté d'elle ; relâchée sur la serrure de la roulotte
++				// d'Alcide, sprite 43 au mouseUp vide, LA CLEF 131 n'était jamais appelée) : le mouseUp revient au sprite glissé
++				if (dch && dch->_sprite && ((dch->_visible && dch->getBbox().contains(pos)) || !dch->_visible ||
++						(dch->_visible && dch->_sprite->_moveable))) {
++					debugC(1, kDebugEvents, "Révoltozoo : relâché sur le sprite %d couvert par %d, mouseUp rendu au sprite appuyé",
++						s_sondeDownSpriteId, spriteId);
++					upToDown = s_sondeDownSpriteId;
++				}
++			}
++			// Révoltozoo au doigt : objets « collés au pointeur » (un clic prend, un 2e clic pose : pomme de Bob, tampons
++			// de J3, cartons de J7...) : si l'appui a fait paraître sous le doigt un sprite qui le suit et que le doigt se
++			// lève à plus de 24 px de l'appui sur la même image, le lever vaut aussi le second clic à cet endroit
++			// (la souris du Mac et les tapotements gardent le clic-clic d'origine)
++			if (ev == kEventMouseUp && event.customType == kSondeSynthetic && s_sondeDownSpriteId &&
++					g_director->getGameId() && !strcmp(g_director->getGameId(), "revoltozoo") &&
++					sc->getCurrentFrameNum() == s_sondeDownFrame &&
++					ABS(pos.x - s_sondeDownPos.x) + ABS(pos.y - s_sondeDownPos.y) > 24) {
++				for (uint c = 1; c < sc->_channels.size() && c < s_sondeDownCount; c++) {
++					Channel *ch = sc->_channels[c];
++					if (c == s_sondeDownSpriteId || s_sondeDownVisible[c] || !ch || !ch->_visible || !ch->_sprite ||
++							!ch->_sprite->_cast || ch->getBbox().width() > 200)
++						continue;
++					// l'objet suit le pointeur dans un exitFrame : il peut avoir une image de retard sur le doigt
++					Common::Rect bb = ch->getBbox();
++					int dx = pos.x < bb.left ? bb.left - pos.x : (pos.x >= bb.right ? pos.x - bb.right + 1 : 0);
++					int dy = pos.y < bb.top ? bb.top - pos.y : (pos.y >= bb.bottom ? pos.y - bb.bottom + 1 : 0);
++					if (dx + dy > 150)
++						continue;
++					debug(1, "sonde : Révoltozoo, objet pris au doigt (sprite %d paru près du doigt) posé en %d,%d", c, pos.x, pos.y);
++					g_director->sondeScheduleClick(pos, 150, c);
++					break;
++				}
++			}
++			if (g_director->getVersion() >= 700 && ev == kEventMouseUp && s_sondeDownSpriteId && s_sondeDownSpriteId != spriteId && !upToDown)
 +				processInputEvent(kEventMouseUpOutSide, s_sondeDownSpriteId, pos);
 +			// D6 : le relâchement revient au sprite qui a reçu l'appui (Forestia, jeu de l'écureuil : on glisse son pion,
 +			// caché pendant le glisser, sur une case dont le script mouseUp est vide ; positionpion est dans le mouseUp du pion)
@@ -5129,7 +6051,7 @@ index f843756913..793edffc90 100644
 +			// champignons : l'image glissée porte le script mouseUp qui pose le champignon)
 +			// ... sauf si le sprite sous le doigt a un vrai mouseUp (non vide) : c'est lui qui le reçoit (atelier des
 +			// instruments du chapitre 8 : le manche glissé porte le mouseUp qui le pose)
-+			int upTarget = 0;
++			int upTarget = upToDown;
 +			if (g_director->gameIsForestia() && g_director->getVersion() >= 600 && g_director->getVersion() < 700 && ev == kEventMouseUp && s_sondeDownSpriteId) {
 +				// 0 : pas de mouseUp, 1 : mouseUp vide (« on mouseUp / end »), 2 : vrai mouseUp
 +				auto mouseUpKind = [&](int spriteNum) {
@@ -5159,8 +6081,10 @@ index f843756913..793edffc90 100644
 +				// l'abeille...) change le curseur-sprite 110 en objet porté, qui porte un mouseUp « lâcher ». Le curseur étant
 +				// sous le doigt, le relâchement du même toucher le lâchait aussitôt (« relache »). Director rend ce
 +				// relâchement au sprite appuyé, toujours sous le pointeur : on fait pareil. Un vrai glisser garde la dépose.
++				// (Forestia 1 aussi : la clé de la tour, F_332 JK3, curseur « C1 » au mouseUp qui la reposait aussitôt)
 +				if (!upTarget && under == 110 && s_sondeDownSpriteId != 110 && g_director->getGameId() &&
-+						!strcmp(g_director->getGameId(), "forestiajr") && ABS(pos.x - _lastClickPos.x) <= 8 && ABS(pos.y - _lastClickPos.y) <= 8) {
++						(!strcmp(g_director->getGameId(), "forestiajr") || !strcmp(g_director->getGameId(), "forestia")) &&
++						ABS(pos.x - _lastClickPos.x) <= 8 && ABS(pos.y - _lastClickPos.y) <= 8) {
 +					Channel *dch = sc->getChannelById(s_sondeDownSpriteId);
 +					// seulement un curseur « objet porté » (mouseUp sans mouseDown : fruit, goutte) ; pas les flèches du
 +					// labyrinthe (C_N... : mouseDown avance, mouseUp arrête)
@@ -5176,12 +6100,28 @@ index f843756913..793edffc90 100644
 +			}
 +			s_sondeDownSpriteId = 0;
 +
++			// Forestia 1 au doigt : aimant au lâcher. L'image glissée peut flotter loin du doigt (paquet du chapitre 1 :
++			// ~80 px au-dessus, l'image change avec la hauteur) alors que le jeu teste « sprite glissé intersects cible ».
++			// Au lever du doigt, l'image glissée est recentrée sous le doigt si le doigt n'est plus sur elle : on pose
++			// là où l'on montre (paquet sur l'agent, pion de l'écureuil, cristaux, pièces du cheval). Souris inchangée.
++			if (ev == kEventMouseUp && _currentDraggedChannel && _currentDraggedChannel->_sprite && _currentDraggedChannel->_sprite->_moveable &&
++					g_director->getGameId() && !strcmp(g_director->getGameId(), "forestia") && _vm->sondeTouchActive()) {
++				Common::Rect bb = _currentDraggedChannel->getBbox();
++				if (!bb.isEmpty() && !bb.contains(pos)) {
++					Common::Point c((bb.left + bb.right) / 2, (bb.top + bb.bottom) / 2);
++					Common::Point p = _currentDraggedChannel->getPosition() + (pos - c);
++					_currentDraggedChannel->setPosition(p.x, p.y, true);
++					_currentDraggedChannel->setDirty();
++					debug(1, "sonde : Forestia au doigt : image glissée recentrée sous le doigt (%d,%d), décalage %d,%d", pos.x, pos.y, pos.x - c.x, pos.y - c.y);
++				}
++			}
++
 +			result = processInputEvent(ev, upTarget, pos);
 +			_junTapUpToDown = false;
  
  			// D5 has special behavior here
  			if (g_director->getVersion() >= 500 && g_director->getVersion() < 600) {
-@@ -338,6 +559,7 @@ bool Movie::processSysEvent(Common::Event &event) {
+@@ -338,6 +658,7 @@ bool Movie::processSysEvent(Common::Event &event) {
  	case Common::EVENT_KEYDOWN:
  		_vm->_keyCode = _vm->_KeyCodes.contains(event.kbd.keycode) ? _vm->_KeyCodes[event.kbd.keycode] : 0;
  		_vm->_key = event.kbd.ascii;
@@ -5189,7 +6129,7 @@ index f843756913..793edffc90 100644
  		// While most non-letter keys don't affect "the keyPress", there
  		// are some that do and (sadly) we have to account for that.
  		switch (event.kbd.keycode) {
-@@ -380,6 +602,7 @@ bool Movie::processSysEvent(Common::Event &event) {
+@@ -380,6 +701,7 @@ bool Movie::processSysEvent(Common::Event &event) {
  	case Common::EVENT_KEYUP:
  		result = processInputEvent(kEventKeyUp, sc->getSpriteIDOfActiveWidget());
  		_vm->_keyFlags = event.kbd.flags;
@@ -5376,7 +6316,7 @@ index 6d7a3b0bae..00f1873bce 100644
  private:
  	Graphics::Surface *_surface;
 diff --git a/engines/director/lingo/lingo-builtins.cpp b/engines/director/lingo/lingo-builtins.cpp
-index 908ff38502..75608b4560 100644
+index 908ff38502..0b4fab3699 100644
 --- a/engines/director/lingo/lingo-builtins.cpp
 +++ b/engines/director/lingo/lingo-builtins.cpp
 @@ -41,10 +41,12 @@
@@ -5950,7 +6890,17 @@ index 908ff38502..75608b4560 100644
  }
  
  void LB::b_finishIdleLoad(int nargs) {
-@@ -2402,6 +2757,13 @@ void LB::b_ilk(int nargs) {
+@@ -2323,6 +2678,9 @@ void LB::b_printFrom(int nargs) {
+ 
+ void LB::b_quit(int nargs) {
+ 	Movie *movie = g_director->getCurrentMovie();
++	// sonde : « quit » demandé par un script : on le trace avec la pile d'appels
++	warning("sonde : ARRÊT du jeu : quit() Lingo (film %s)\n%s", movie ? movie->getMacName().c_str() : "?",
++		g_lingo->formatCallStack(g_lingo->_state->pc).c_str());
+ 	if (movie)
+ 		movie->getScore()->_playState = kPlayStopped;
+ 
+@@ -2402,6 +2760,13 @@ void LB::b_ilk(int nargs) {
  		// but #proplist is not. For now, give a response for all types.
  		Datum item = g_lingo->pop();
  		res = Datum(Common::String(item.type2str(true)));
@@ -5964,7 +6914,7 @@ index 908ff38502..75608b4560 100644
  		res.type = SYMBOL;
  		g_lingo->push(res);
  		return;
-@@ -2427,6 +2789,10 @@ void LB::b_ilk(int nargs) {
+@@ -2427,6 +2792,10 @@ void LB::b_ilk(int nargs) {
  			res.u.i |= item.type == PARRAY ? 1 : 0;
  			res.u.i |= item.type == POINT ? 1 : 0;
  			res.u.i |= item.type == RECT ? 1 : 0;
@@ -5975,7 +6925,7 @@ index 908ff38502..75608b4560 100644
  		} else {
  			res.u.i = typeCopy.equalsIgnoreCase(item.type2str(true)) ? 1 : 0;
  		}
-@@ -2535,6 +2901,12 @@ void LB::b_alert(int nargs) {
+@@ -2535,6 +2904,12 @@ void LB::b_alert(int nargs) {
  		return;
  	}
  
@@ -5988,7 +6938,7 @@ index 908ff38502..75608b4560 100644
  	if (!debugChannelSet(-1, kDebugFewFramesOnly)) {
  		g_director->_wm->clearHandlingWidgets();
  		GUI::MessageDialog dialog(alert.c_str());
-@@ -3181,6 +3553,16 @@ void LB::b_puppetPalette(int nargs) {
+@@ -3181,6 +3556,16 @@ void LB::b_puppetPalette(int nargs) {
  
  void LB::b_puppetSound(int nargs) {
  
@@ -6005,7 +6955,7 @@ index 908ff38502..75608b4560 100644
  	if (nargs < 1 || nargs >= 3) {
  		warning("b_puppetSound(): needs 1 or 2 args, got %d", nargs);
  		if (nargs < 1)
-@@ -3300,6 +3682,12 @@ void LB::b_puppetSprite(int nargs) {
+@@ -3300,6 +3685,12 @@ void LB::b_puppetSprite(int nargs) {
  			Sprite *target = sc->getSpriteById(spriteId);
  			bool val = (bool)state.asInt();
  			bool refresh = (!val) && (target->_puppet);
@@ -6018,7 +6968,7 @@ index 908ff38502..75608b4560 100644
  			target->_puppet = val;
  			if (refresh) {
  				// puppetSprite set to FALSE, copy back sprite data from frame cache
-@@ -3483,7 +3871,8 @@ void LB::b_sendAllSprites(int nargs) {
+@@ -3483,7 +3874,8 @@ void LB::b_sendAllSprites(int nargs) {
  
  		if (!anyHandled) {
  			Symbol h = g_lingo->getHandler(msgName);
@@ -6028,7 +6978,7 @@ index 908ff38502..75608b4560 100644
  				for (int j = (int)extraArgs.size() - 1; j >= 0; j--)
  					g_lingo->push(extraArgs[j]);
  				int frame = g_lingo->_state->callstack.size();
-@@ -3542,6 +3931,18 @@ void LB::b_sendSprite(int nargs) {
+@@ -3542,6 +3934,18 @@ void LB::b_sendSprite(int nargs) {
  
  		if (!handled) {
  			Symbol h = g_lingo->getHandler(msgName);
@@ -6047,7 +6997,7 @@ index 908ff38502..75608b4560 100644
  			if (h.type != VOIDSYM) {
  				for (int j = (int)extraArgs.size() - 1; j >= 0; j--)
  					g_lingo->push(extraArgs[j]);
-@@ -3757,8 +4158,14 @@ void LB::b_updateFrame(int nargs) {
+@@ -3757,8 +4161,14 @@ void LB::b_updateFrame(int nargs) {
  // Point
  ///////////////////
  void LB::b_point(int nargs) {
@@ -6064,7 +7014,7 @@ index 908ff38502..75608b4560 100644
  	Datum d;
  
  	d.u.farr = new FArray;
-@@ -3987,9 +4394,17 @@ void LB::b_beep(int nargs) {
+@@ -3987,9 +4397,17 @@ void LB::b_beep(int nargs) {
  }
  
  void LB::b_isPastCuePoint(int nargs) {
@@ -6085,7 +7035,7 @@ index 908ff38502..75608b4560 100644
  }
  
  void LB::b_mci(int nargs) {
-@@ -4153,6 +4568,19 @@ void LB::b_version(int nargs) {
+@@ -4153,6 +4571,19 @@ void LB::b_version(int nargs) {
  ///////////////////
  // References
  ///////////////////
@@ -6105,7 +7055,7 @@ index 908ff38502..75608b4560 100644
  void LB::b_castLib(int nargs) {
  	Datum d = g_lingo->pop();
  	Datum res(0);
-@@ -4376,6 +4804,19 @@ void LB::b_trackCount(int nargs) {
+@@ -4376,6 +4807,19 @@ void LB::b_trackCount(int nargs) {
  	g_lingo->push(1);
  }
  
@@ -6605,10 +7555,40 @@ index 30779047fd..7454de14e1 100644
  void cb_v4theentitynamepush();
  void cb_v4theentityassign();
 diff --git a/engines/director/lingo/lingo-events.cpp b/engines/director/lingo/lingo-events.cpp
-index f58d77664a..6da3ff244c 100644
+index f58d77664a..787a2fc5e3 100644
 --- a/engines/director/lingo/lingo-events.cpp
 +++ b/engines/director/lingo/lingo-events.cpp
-@@ -277,6 +277,14 @@ void Movie::resolveScriptEvent(LingoEvent &event) {
+@@ -38,6 +38,29 @@
+ 
+ namespace Director {
+ 
++// Arguments de « on cuePassed channelID, cuePointNumber, cuePointName » (D6), posés par
++// DirectorSound::processCuePoints juste avant l'événement (Forestia F_332 : la foudre de la tour, repère « foudre »
++// du son 2 → T8S ; sans arguments, « channel = #Sound2 » était toujours faux et le sorcier ne venait jamais)
++int g_cuePassedChannel = 0;
++int g_cuePassedNumber = 0;
++char g_cuePassedName[128] = "";
++bool g_cuePassedArgsSet = false;
++
++static void pushCuePassedArgs() {
++	// D6 : channelID = #Sound1 / #Sound2 pour les voies son (numéro sinon), cuePointNumber à partir de 1
++	Datum ch;
++	if (g_cuePassedChannel >= 1 && g_cuePassedChannel <= 2) {
++		ch = Datum(Common::String::format("Sound%d", g_cuePassedChannel));
++		ch.type = SYMBOL;
++	} else {
++		ch = Datum(g_cuePassedChannel);
++	}
++	g_lingo->push(ch);
++	g_lingo->push(Datum(g_cuePassedNumber));
++	g_lingo->push(Datum(Common::String(g_cuePassedName)));
++	debugC(1, kDebugEvents, "cuePassed : arguments %s, %d, \"%s\"", ch.asString(true).c_str(), g_cuePassedNumber, g_cuePassedName);
++}
++
+ struct EventHandlerType {
+ 	LEvent handler;
+ 	const char *name;
+@@ -277,6 +300,14 @@ void Movie::resolveScriptEvent(LingoEvent &event) {
  				if (_vm->getVersion() >= 600) {
  					if (event.behaviorIndex >= 0) {
  						if (event.behaviorIndex >= (int)sprite->_behaviors.size()) {
@@ -6623,7 +7603,7 @@ index f58d77664a..6da3ff244c 100644
  							warning("Movie::resolveScriptEvent: invalid behavior index %d, ignoring", event.behaviorIndex);
  						} else {
  							scriptId = sprite->_behaviors[event.behaviorIndex].memberID;
-@@ -353,6 +361,19 @@ void Movie::resolveScriptEvent(LingoEvent &event) {
+@@ -353,6 +384,19 @@ void Movie::resolveScriptEvent(LingoEvent &event) {
  			}
  
  			ScriptContext *script = getScriptContext(kCastScript, targetCast);
@@ -6643,7 +7623,7 @@ index f58d77664a..6da3ff244c 100644
  			if (script && script->_eventHandlers.contains(event.event)) {
  				event.scriptType = kCastScript;
  				event.scriptId = targetCast;
-@@ -638,6 +659,16 @@ void Movie::queueEvent(Common::Queue<LingoEvent> &queue, LEvent event, int targe
+@@ -638,6 +682,16 @@ void Movie::queueEvent(Common::Queue<LingoEvent> &queue, LEvent event, int targe
  			queue.push(LingoEvent(event, eventId, kCastHandler, false, pos, channelId));
  			// fall through
  
@@ -6660,7 +7640,7 @@ index f58d77664a..6da3ff244c 100644
  		case kEventIdle:
  		case kEventEnterFrame:
  		case kEventExitFrame:
-@@ -712,7 +743,11 @@ void Movie::broadcastEvent(LEvent event) {
+@@ -712,7 +766,11 @@ void Movie::broadcastEvent(LEvent event) {
  	Common::Queue<LingoEvent> queue;
  
  	for (uint i = 1; i < _score->_channels.size(); i++) {
@@ -6673,7 +7653,7 @@ index f58d77664a..6da3ff244c 100644
  			queueEvent(queue, event, i);
  		}
  	}
-@@ -725,7 +760,33 @@ void Movie::broadcastEvent(LEvent event) {
+@@ -725,7 +783,33 @@ void Movie::broadcastEvent(LEvent event) {
  	_lingo->processEvents(queue, false);
  }
  
@@ -6707,7 +7687,7 @@ index f58d77664a..6da3ff244c 100644
  	if (isInputEvent && _currentInputEvent.type != VOIDSYM) {
  		// only one input event should be in flight at a time.
  		return;
-@@ -742,6 +803,10 @@ void Lingo::processEvents(Common::Queue<LingoEvent> &queue, bool isInputEvent) {
+@@ -742,6 +826,10 @@ void Lingo::processEvents(Common::Queue<LingoEvent> &queue, bool isInputEvent) {
  			continue;
  
  		// fetch the sprite ID, script ID to call, etc if not present.
@@ -6718,7 +7698,7 @@ index f58d77664a..6da3ff244c 100644
  		movie->resolveScriptEvent(el);
  
  		// if this is the first event in the handler chain,
-@@ -757,7 +822,13 @@ void Lingo::processEvents(Common::Queue<LingoEvent> &queue, bool isInputEvent) {
+@@ -757,7 +845,13 @@ void Lingo::processEvents(Common::Queue<LingoEvent> &queue, bool isInputEvent) {
  			continue;
  		}
  
@@ -6733,7 +7713,7 @@ index f58d77664a..6da3ff244c 100644
  		if (lastEventId && lastEventId == el.eventId && !_passEvent) {
  			debugC(5, kDebugEvents, "Lingo::processEvents: swallowed event (%s, %s, %s, %d) because _passEvent was false",
  				_eventHandlerTypes[el.event], scriptType2str(el.scriptType), el.scriptId.asString().c_str(), el.channelId
-@@ -771,7 +842,7 @@ void Lingo::processEvents(Common::Queue<LingoEvent> &queue, bool isInputEvent) {
+@@ -771,7 +865,7 @@ void Lingo::processEvents(Common::Queue<LingoEvent> &queue, bool isInputEvent) {
  			_eventHandlerTypes[el.event], scriptType2str(el.scriptType), el.scriptId.asString().c_str(), el.channelId
  		);
  		bool completed = processEvent(el.event, el.scriptType, el.scriptId, el.channelId, el.scriptInstance);
@@ -6742,7 +7722,30 @@ index f58d77664a..6da3ff244c 100644
  
  		if (_vm->getVersion() >= 600) {
  			// Reset it for further event processing
-@@ -865,6 +936,10 @@ void Score::killScriptInstances(int frameNum) {
+@@ -810,6 +904,11 @@ bool Lingo::processEvent(LEvent event, ScriptType st, CastMemberID scriptId, int
+ 		if (obj->getMethod(_eventHandlerTypes[event]).type != VOIDSYM) {
+ 			g_director->getCurrentMovie()->_currentSpriteNum = channelId;
+ 			push(Datum(obj));
++			if (event == kEventCuePassed && g_cuePassedArgsSet) {
++				pushCuePassedArgs();
++				LC::call(_eventHandlerTypes[event], 4, false);
++				return execute();
++			}
+ 			LC::call(_eventHandlerTypes[event], 1, false);
+ 			return execute();
+ 		} else {
+@@ -831,6 +930,10 @@ bool Lingo::processEvent(LEvent event, ScriptType st, CastMemberID scriptId, int
+ 			push(Datum(channelId));
+ 			nargs = 1;
+ 		}
++		if (event == kEventCuePassed && g_cuePassedArgsSet) {
++			pushCuePassedArgs();
++			nargs = 3;
++		}
+ 
+ 		LC::call(script->_eventHandlers[event], nargs, false);
+ 		return execute();
+@@ -865,6 +968,10 @@ void Score::killScriptInstances(int frameNum) {
  		if (channel->_scriptInstanceList.size() == 0)
  			continue;
  
@@ -6753,7 +7756,7 @@ index f58d77664a..6da3ff244c 100644
  		if (frameNum < channel->_startFrame || frameNum > channel->_endFrame) {
  			bool prevDis = _disableGoPlayUpdateStage;
  			_disableGoPlayUpdateStage = true;
-@@ -873,6 +948,9 @@ void Score::killScriptInstances(int frameNum) {
+@@ -873,6 +980,9 @@ void Score::killScriptInstances(int frameNum) {
  
  			channel->_scriptInstanceList.clear();
  			channel->_sprite->_behaviors.clear();
@@ -6763,7 +7766,7 @@ index f58d77664a..6da3ff244c 100644
  			debugC(1, kDebugLingoExec, "Score::killScriptInstances(): Killed script instances for channel %d. frame %d [%d-%d]",
  					i + 1, frameNum, channel->_startFrame, channel->_endFrame);
  
-@@ -881,7 +959,49 @@ void Score::killScriptInstances(int frameNum) {
+@@ -881,7 +991,49 @@ void Score::killScriptInstances(int frameNum) {
  	}
  }
  
@@ -6814,7 +7817,7 @@ index f58d77664a..6da3ff244c 100644
  	// Instantiate the behavior
  	ScriptContext *scr = _movie->getScriptContext(kScoreScript, behavior->memberID);
  
-@@ -891,6 +1011,43 @@ Datum Score::createScriptInstance(BehaviorElement *behavior) {
+@@ -891,6 +1043,43 @@ Datum Score::createScriptInstance(BehaviorElement *behavior) {
  		return Datum();
  	}
  
@@ -6858,7 +7861,7 @@ index f58d77664a..6da3ff244c 100644
  	g_lingo->push(scr);
  	LC::call("new", 1, true);
  	Datum instance = g_lingo->pop();
-@@ -903,13 +1060,22 @@ Datum Score::createScriptInstance(BehaviorElement *behavior) {
+@@ -903,13 +1092,22 @@ Datum Score::createScriptInstance(BehaviorElement *behavior) {
  	debugC(1, kDebugLingoExec, "   Instantiated behavior %s", behavior->toString().c_str());
  
  	// No initializer, we are done
@@ -6866,12 +7869,12 @@ index f58d77664a..6da3ff244c 100644
 +	if (behavior->initializerIndex == 0) {
 +		if (_version >= kFileVer700)
 +			applyBehaviorDefaults(instance, Common::Array<Common::String>());
-+		return instance;
+ 		return instance;
 +	}
 +
 +	if (behavior->initializerParams.empty() && _version >= kFileVer700) {
 +		applyBehaviorDefaults(instance, Common::Array<Common::String>());
- 		return instance;
++		return instance;
 +	}
  
  	// Evaluate the params
@@ -6883,7 +7886,7 @@ index f58d77664a..6da3ff244c 100644
  
  	if (debugChannelSet(5, kDebugLingoExec)) {
  		g_lingo->printStack("  Parsed behavior parameters: ", 0);
-@@ -931,12 +1097,16 @@ Datum Score::createScriptInstance(BehaviorElement *behavior) {
+@@ -931,12 +1129,16 @@ Datum Score::createScriptInstance(BehaviorElement *behavior) {
  
  	debugC(2, kDebugLingoExec, "   Setting %d properties", proplist.u.parr->arr.size());
  
@@ -6901,7 +7904,7 @@ index f58d77664a..6da3ff244c 100644
  
  	return instance;
  }
-@@ -946,16 +1116,43 @@ void Score::createScriptInstances(int frameNum) {
+@@ -946,16 +1148,43 @@ void Score::createScriptInstances(int frameNum) {
  	if (_version < kFileVer600) // No-op for early Directors
  		return;
  
@@ -6949,7 +7952,7 @@ index f58d77664a..6da3ff244c 100644
  			}
  		}
  	}
-@@ -964,9 +1161,38 @@ void Score::createScriptInstances(int frameNum) {
+@@ -964,9 +1193,50 @@ void Score::createScriptInstances(int frameNum) {
  		Channel *channel = _channels[i];
  		Sprite *sprite = channel->_sprite;
  
@@ -6981,6 +7984,18 @@ index f58d77664a..6da3ff244c 100644
 +
  		// The frame does not belong to the range
 -		if (frameNum < channel->_startFrame || frameNum > channel->_endFrame)
++		// Forestia (D6) : la fiche de plage enregistrée peut s'arrêter une image trop tôt alors que l'image suivante porte
++		// encore le même sprite (même fiche, mêmes comportements) : F_232, scène « VIDE », la branche (sprite 6, plage
++		// 3734-3734) est encore là, cliquable, à l'image 3735 où le film boucle. La plage suit alors la partition.
++		if ((frameNum < channel->_startFrame || frameNum > channel->_endFrame) && _vm->gameIsForestia() &&
++				_version >= kFileVer600 && _version < kFileVer700 && sprite && !sprite->_puppet && sprite->_spriteListIdx &&
++				sprite->_behaviors.size() && channel->_scriptInstanceList.empty() && i < (int)_currentFrame->_sprites.size() &&
++				_currentFrame->_sprites[i] && _currentFrame->_sprites[i]->_spriteListIdx == sprite->_spriteListIdx) {
++			debugC(1, kDebugLingoExec, "Score::createScriptInstances(): canal %d, image %d hors de la plage enregistrée [%d-%d] mais même sprite : plage étendue",
++				i, frameNum, channel->_startFrame, channel->_endFrame);
++			channel->_startFrame = channel->_startFrame < 0 ? frameNum : MIN(channel->_startFrame, frameNum);
++			channel->_endFrame = MAX(channel->_endFrame, frameNum);
++		}
 +		if (frameNum < channel->_startFrame || frameNum > channel->_endFrame) {
 +			if (sprite && sprite->_behaviors.size())
 +				debugC(1, kDebugLingoExec, "Score::createScriptInstances(): channel %d skipped, frame %d outside [%d-%d]", i, frameNum, channel->_startFrame, channel->_endFrame);
@@ -6989,7 +8004,7 @@ index f58d77664a..6da3ff244c 100644
  
  		// We create scriptInstance only for new sprites
  		if (channel->_scriptInstanceList.size() != 0)
-@@ -980,7 +1206,7 @@ void Score::createScriptInstances(int frameNum) {
+@@ -980,7 +1250,7 @@ void Score::createScriptInstances(int frameNum) {
  			i + 1, sprite->_behaviors.size(), channel->_startFrame, channel->_endFrame);
  
  		for (uint j = 0; j < sprite->_behaviors.size(); j++) {
@@ -6998,7 +8013,7 @@ index f58d77664a..6da3ff244c 100644
  
  			if (instance.type != OBJECT) {
  				if (!instance.isVoid())
-@@ -989,6 +1215,9 @@ void Score::createScriptInstances(int frameNum) {
+@@ -989,6 +1259,9 @@ void Score::createScriptInstances(int frameNum) {
  				continue;
  			}
  
@@ -8428,7 +9443,7 @@ index 0000000000..80642f0672
 +
 +#endif
 diff --git a/engines/director/lingo/lingo-object.cpp b/engines/director/lingo/lingo-object.cpp
-index 158691a817..5f2b134941 100644
+index 158691a817..197b480cec 100644
 --- a/engines/director/lingo/lingo-object.cpp
 +++ b/engines/director/lingo/lingo-object.cpp
 @@ -28,6 +28,7 @@
@@ -8450,7 +9465,15 @@ index 158691a817..5f2b134941 100644
  #include "director/lingo/xtras/r/rtk.h"
  #include "director/lingo/xtras/s/scrnutil.h"
  #include "director/lingo/xtras/s/smacker.h"
-@@ -386,6 +390,9 @@ static const struct XLibProto {
+@@ -189,6 +193,7 @@
+ #include "director/lingo/xtras/s/staytoonedhigh.h"
+ #include "director/lingo/xtras/s/staytoonedober.h"
+ #include "director/lingo/xtras/s/staytoonedtoon.h"
++#include "director/lingo/xtras/s/scrnxtra.h"
+ #include "director/lingo/xtras/s/setmouse.h"
+ #include "director/lingo/xtras/t/timextra.h"
+ #include "director/lingo/xtras/x/xsound.h"
+@@ -386,11 +391,15 @@ static const struct XLibProto {
  	XLIBDEF(RearWindowXObj,		kXObj,			300),	// D3
  	XLIBDEF(RegisterComponent,	kXObj,			400),	// D4
  	XLIBDEF(RegistryReaderXtra,			kXtraObj,					500),	// D5
@@ -8460,7 +9483,13 @@ index 158691a817..5f2b134941 100644
  	XLIBDEF(RemixXCMD,			kXObj,			300),	// D3
  	XLIBDEF(RolloverToolkitXtra,kXtraObj,		500),	// D5
  	XLIBDEF(SaveNRestoreXObj,			kXObj,					400),	// D4
-@@ -626,6 +633,12 @@ void ScriptContext::setCast(Cast *cast) {
+ 	XLIBDEF(ScrnUtilXtra,		kXtraObj,		500),	// D5
+ 	XLIBDEF(SerialPortXObj,		kXObj,			200),	// D2
++	XLIBDEF(ScrnXtra,			kXtraObj,					500),	// D5 (Forestia : album)
+ 	XLIBDEF(SetMouseXtra,			kXtraObj,					500),	// D5
+ 	XLIBDEF(SmackerXtra,			kXtraObj,					500),	// D5
+ 	XLIBDEF(SmallUtilXObj,		kXObj,			400),	// D4
+@@ -626,6 +635,12 @@ void ScriptContext::setCast(Cast *cast) {
  }
  
  Common::String ScriptContext::asString() {
@@ -8473,7 +9502,7 @@ index 158691a817..5f2b134941 100644
  	return Common::String::format("script: %d \"%s\" %d %p", _id, _name.c_str(), _inheritanceLevel, (void *)this);
  }
  
-@@ -863,11 +876,16 @@ Common::String Window::asString() {
+@@ -863,11 +878,16 @@ Common::String Window::asString() {
  }
  
  bool Window::hasProp(const Common::String &propName) {
@@ -8491,7 +9520,7 @@ index 158691a817..5f2b134941 100644
  	if (g_lingo->_theEntityFields.contains(fieldName)) {
  		return getField(g_lingo->_theEntityFields[fieldName]->field);
 diff --git a/engines/director/lingo/lingo-the.cpp b/engines/director/lingo/lingo-the.cpp
-index c5d57d176f..90682e7ff4 100644
+index c5d57d176f..a11f7ac71b 100644
 --- a/engines/director/lingo/lingo-the.cpp
 +++ b/engines/director/lingo/lingo-the.cpp
 @@ -38,10 +38,12 @@
@@ -8686,7 +9715,7 @@ index c5d57d176f..90682e7ff4 100644
  		if (d.asInt() != channel->getHeight()) {
  			channel->setHeight(d.asInt());
  		}
-@@ -2017,6 +2107,16 @@ void Lingo::setTheSprite(Datum &id1, int field, Datum &d) {
+@@ -2017,12 +2107,28 @@ void Lingo::setTheSprite(Datum &id1, int field, Datum &d) {
  		sprite->setAutoPuppet(kAPThickness, true);
  		break;
  	case kTheLoc:
@@ -8703,7 +9732,29 @@ index c5d57d176f..90682e7ff4 100644
  		if (channel->getPosition() != d.asPoint()) {
  			channel->setNeedsDraw();
  		}
-@@ -2050,6 +2150,7 @@ void Lingo::setTheSprite(Datum &id1, int field, Datum &d) {
+ 		channel->setPosition(d.asPoint().x, d.asPoint().y);
+ 		break;
+ 	case kTheLocH:
++		// Forestia Junior : InsectFin/InsectFin2 (STEF) font sortir les insectes de l'écran avec « locH + v », v = un nombre
++		// + V1 ; V1 est une liste laissée par l'activité précédente (castor [2, 0, 2], bonneteau, blaireau...) : locH recevait
++		// une liste, devenait 0 et l'insecte ne sortait jamais (« go(the frame) » sans fin : blaireau et peinture figés à
++		// l'arrivée). On prend le premier élément, ce qui fait sortir l'insecte comme avec un nombre.
++		if ((d.type == ARRAY || d.type == PARRAY) && g_director->gameIsForestia())
++			d = (d.type == ARRAY) ? (d.u.farr->arr.empty() ? Datum(0) : d.u.farr->arr[0]) : (d.u.parr->arr.empty() ? Datum(0) : d.u.parr->arr[0].v);
+ 		if (d.asInt() != channel->getPosition().x) {
+ 			channel->setPosition(d.asInt(), channel->getPosition().y);
+ 			channel->setNeedsDraw();
+@@ -2033,6 +2139,9 @@ void Lingo::setTheSprite(Datum &id1, int field, Datum &d) {
+ 
+ 		break;
+ 	case kTheLocV:
++		// Forestia Junior : même cas que locH (insectes qui sortent par le haut ou le bas)
++		if ((d.type == ARRAY || d.type == PARRAY) && g_director->gameIsForestia())
++			d = (d.type == ARRAY) ? (d.u.farr->arr.empty() ? Datum(0) : d.u.farr->arr[0]) : (d.u.parr->arr.empty() ? Datum(0) : d.u.parr->arr[0].v);
+ 		if (d.asInt() != channel->getPosition().y) {
+ 			channel->setPosition(channel->getPosition().x, d.asInt());
+ 			channel->setNeedsDraw();
+@@ -2050,6 +2159,7 @@ void Lingo::setTheSprite(Datum &id1, int field, Datum &d) {
  
  		break;
  	case kTheMovieRate:
@@ -8711,7 +9762,7 @@ index c5d57d176f..90682e7ff4 100644
  		channel->_movieRate = d.asFloat();
  		if (sprite->_cast && sprite->_cast->_type == kCastDigitalVideo) {
  			((DigitalVideoCastMember *)sprite->_cast)->setChannel(channel);
-@@ -2058,6 +2159,7 @@ void Lingo::setTheSprite(Datum &id1, int field, Datum &d) {
+@@ -2058,6 +2168,7 @@ void Lingo::setTheSprite(Datum &id1, int field, Datum &d) {
  			warning("Setting movieTime for non-digital video");
  		break;
  	case kTheMovieTime:
@@ -8719,7 +9770,7 @@ index c5d57d176f..90682e7ff4 100644
  		channel->_movieTime = d.asInt();
  		if (sprite->_cast && sprite->_cast->_type == kCastDigitalVideo) {
  			((DigitalVideoCastMember *)sprite->_cast)->setChannel(channel);
-@@ -2081,9 +2183,11 @@ void Lingo::setTheSprite(Datum &id1, int field, Datum &d) {
+@@ -2081,9 +2192,11 @@ void Lingo::setTheSprite(Datum &id1, int field, Datum &d) {
  	case kTheRect:
  		if (d.type == RECT || (d.type == ARRAY && d.u.farr->arr.size() >= 4)) {
  			score->updateSprites(kRenderForceUpdate);
@@ -8733,7 +9784,7 @@ index c5d57d176f..90682e7ff4 100644
  			);
  			channel->setDirty();
  		}
-@@ -2093,7 +2197,7 @@ void Lingo::setTheSprite(Datum &id1, int field, Datum &d) {
+@@ -2093,7 +2206,7 @@ void Lingo::setTheSprite(Datum &id1, int field, Datum &d) {
  
  		break;
  	case kTheScriptInstanceList:
@@ -8742,7 +9793,7 @@ index c5d57d176f..90682e7ff4 100644
  		break;
  	case kTheStartTime:
  		channel->_startTime = d.asInt();
-@@ -2143,6 +2247,9 @@ void Lingo::setTheSprite(Datum &id1, int field, Datum &d) {
+@@ -2143,6 +2256,9 @@ void Lingo::setTheSprite(Datum &id1, int field, Datum &d) {
  		sprite->_volume = d.asInt();
  		break;
  	case kTheWidth:
@@ -8752,7 +9803,7 @@ index c5d57d176f..90682e7ff4 100644
  		if (d.asInt() != channel->getWidth()) {
  			channel->setWidth(d.asInt());
  		}
-@@ -2150,6 +2257,40 @@ void Lingo::setTheSprite(Datum &id1, int field, Datum &d) {
+@@ -2150,6 +2266,40 @@ void Lingo::setTheSprite(Datum &id1, int field, Datum &d) {
  		// Based on Director in a Nutshell, page 15
  		sprite->setAutoPuppet(kAPWidth, true);
  
@@ -8793,7 +9844,7 @@ index c5d57d176f..90682e7ff4 100644
  		break;
  	default:
  		warning("Lingo::setTheSprite(): Unprocessed setting field \"%s\" of sprite", field2str(field));
-@@ -2258,6 +2399,19 @@ Datum Lingo::getTheCastLib(Datum &id1, int field) {
+@@ -2258,6 +2408,19 @@ Datum Lingo::getTheCastLib(Datum &id1, int field) {
  	}
  	Cast *cast = movie->getCast(CastMemberID(0, id1.u.i));
  	if (!cast) {
@@ -8813,7 +9864,7 @@ index c5d57d176f..90682e7ff4 100644
  		g_lingo->lingoError("Lingo::getTheCastLib(): Cast lib %s not found", id1.asString().c_str());
  		return d;
  	}
-@@ -2492,8 +2646,38 @@ void Lingo::setTheChunk(Datum &chunk, int field, Datum &d) {
+@@ -2492,8 +2655,38 @@ void Lingo::setTheChunk(Datum &chunk, int field, Datum &d) {
  	((TextCastMember *)member)->setChunkField(field, start, end, d);
  }
  
@@ -8852,7 +9903,7 @@ index c5d57d176f..90682e7ff4 100644
  	if (obj.type == OBJECT) {
  		if (obj.u.obj->hasProp(propName)) {
  			d = obj.u.obj->getProp(propName);
-@@ -2507,6 +2691,12 @@ void Lingo::getObjectProp(Datum &obj, Common::String &propName) {
+@@ -2507,6 +2700,12 @@ void Lingo::getObjectProp(Datum &obj, Common::String &propName) {
  		int index = LC::compareArrays(LC::eqData, obj, propName, true).u.i;
  		if (index > 0) {
  			d = obj.u.parr->arr[index - 1].v;
@@ -8865,7 +9916,7 @@ index c5d57d176f..90682e7ff4 100644
  		}
  		g_lingo->push(d);
  		g_debugger->propReadHook(propName);
-@@ -2550,6 +2740,11 @@ void Lingo::getObjectProp(Datum &obj, Common::String &propName) {
+@@ -2550,6 +2749,11 @@ void Lingo::getObjectProp(Datum &obj, Common::String &propName) {
  		}
  
  		CastMemberID id = *obj.u.cast;
@@ -8877,7 +9928,7 @@ index c5d57d176f..90682e7ff4 100644
  		CastMember *member = movie->getCastMember(id);
  		if (!member) {
  			// No matching cast member. Many of the fields are accessible
-@@ -2593,7 +2788,10 @@ void Lingo::getObjectProp(Datum &obj, Common::String &propName) {
+@@ -2593,7 +2797,10 @@ void Lingo::getObjectProp(Datum &obj, Common::String &propName) {
  					d = Datum(Common::Point(0, 0));
  					break;
  				case kTheNumber:
@@ -8889,7 +9940,7 @@ index c5d57d176f..90682e7ff4 100644
  						d = Datum(id.toMultiplex());
  					} else {
  						d = Datum(id.member);
-@@ -2619,6 +2817,14 @@ void Lingo::getObjectProp(Datum &obj, Common::String &propName) {
+@@ -2619,6 +2826,14 @@ void Lingo::getObjectProp(Datum &obj, Common::String &propName) {
  			return;
  		}
  
@@ -8904,7 +9955,7 @@ index c5d57d176f..90682e7ff4 100644
  		if (propName.equals("media")) {
  			// every time "the media" is invoked, a new copy is made.
  			member->load();
-@@ -2629,6 +2835,8 @@ void Lingo::getObjectProp(Datum &obj, Common::String &propName) {
+@@ -2629,6 +2844,8 @@ void Lingo::getObjectProp(Datum &obj, Common::String &propName) {
  
  		if (member->hasProp(propName)) {
  			d = member->getProp(propName);
@@ -8913,7 +9964,7 @@ index c5d57d176f..90682e7ff4 100644
  		} else {
  			g_lingo->lingoError("Lingo::getObjectProp(): %s has no property '%s'", id.asString().c_str(), propName.c_str());
  		}
-@@ -2643,8 +2851,25 @@ void Lingo::getObjectProp(Datum &obj, Common::String &propName) {
+@@ -2643,8 +2860,25 @@ void Lingo::getObjectProp(Datum &obj, Common::String &propName) {
  		return;
  	} else if (obj.type == SPRITEREF) {
  		Common::String key = Common::String::format("%d%s", kTheSprite, propName.c_str());
@@ -8940,7 +9991,7 @@ index c5d57d176f..90682e7ff4 100644
  		}
  		g_lingo->push(d);
  		return;
-@@ -2655,11 +2880,28 @@ void Lingo::getObjectProp(Datum &obj, Common::String &propName) {
+@@ -2655,11 +2889,28 @@ void Lingo::getObjectProp(Datum &obj, Common::String &propName) {
  		LC::call(_builtinFuncs[propName], 1, true);
  		return;
  	}
@@ -8969,7 +10020,7 @@ index c5d57d176f..90682e7ff4 100644
  	if (obj.type == OBJECT) {
  		if (obj.u.obj->hasProp(propName)) {
  			obj.u.obj->setProp(propName, val);
-@@ -2678,9 +2920,9 @@ void Lingo::setObjectProp(Datum &obj, Common::String &propName, Datum &val) {
+@@ -2678,9 +2929,9 @@ void Lingo::setObjectProp(Datum &obj, Common::String &propName, Datum &val) {
  		g_debugger->propWriteHook(propName);
  	} else if (obj.type == POINT) {
  		if (propName.equalsIgnoreCase("locH")) {
@@ -8981,7 +10032,7 @@ index c5d57d176f..90682e7ff4 100644
  		} else {
  			g_lingo->lingoError("Lingo::setObjectProp: Point <%s> has no property '%s'", obj.asString(true).c_str(), propName.c_str());
  		}
-@@ -2688,13 +2930,13 @@ void Lingo::setObjectProp(Datum &obj, Common::String &propName, Datum &val) {
+@@ -2688,13 +2939,13 @@ void Lingo::setObjectProp(Datum &obj, Common::String &propName, Datum &val) {
  		return;
  	} else if (obj.type == RECT) {
  		if (propName.equalsIgnoreCase("left")) {
@@ -8999,7 +10050,7 @@ index c5d57d176f..90682e7ff4 100644
  		} else if (propName.equalsIgnoreCase("width")) {
  			obj.u.farr->arr[2] = obj.u.farr->arr[0].asInt() + val.asInt();
  		} else if (propName.equalsIgnoreCase("height")) {
-@@ -2743,6 +2985,11 @@ void Lingo::setObjectProp(Datum &obj, Common::String &propName, Datum &val) {
+@@ -2743,6 +2994,11 @@ void Lingo::setObjectProp(Datum &obj, Common::String &propName, Datum &val) {
  			return;
  		}
  
@@ -9011,7 +10062,7 @@ index c5d57d176f..90682e7ff4 100644
  		if (propName.equals("media")) {
  			if (val.type != MEDIA) {
  				warning("Lingo::setObjectProp(): setting the media with a non-MEDIA object, ignoring");
-@@ -2758,6 +3005,10 @@ void Lingo::setObjectProp(Datum &obj, Common::String &propName, Datum &val) {
+@@ -2758,6 +3014,10 @@ void Lingo::setObjectProp(Datum &obj, Common::String &propName, Datum &val) {
  
  		if (member->hasProp(propName)) {
  			member->setProp(propName, val);
@@ -9022,7 +10073,7 @@ index c5d57d176f..90682e7ff4 100644
  		} else {
  			g_lingo->lingoError("Lingo::setObjectProp(): %s has no property '%s'", id.asString().c_str(), propName.c_str());
  		}
-@@ -2768,8 +3019,24 @@ void Lingo::setObjectProp(Datum &obj, Common::String &propName, Datum &val) {
+@@ -2768,8 +3028,24 @@ void Lingo::setObjectProp(Datum &obj, Common::String &propName, Datum &val) {
  		}
  	} else if (obj.type == SPRITEREF) {
  		Common::String key = Common::String::format("%d%s", kTheSprite, propName.c_str());
@@ -11012,6 +12063,211 @@ index 0000000000..5751790ade
 +} // End of namespace Director
 +
 +#endif
+diff --git a/engines/director/lingo/xtras/s/scrnxtra.cpp b/engines/director/lingo/xtras/s/scrnxtra.cpp
+new file mode 100644
+index 0000000000..536d2224a2
+--- /dev/null
++++ b/engines/director/lingo/xtras/s/scrnxtra.cpp
+@@ -0,0 +1,143 @@
++/* ScummVM - Graphic Adventure Engine
++ *
++ * ScummVM is the legal property of its developers, whose names
++ * are too numerous to list here. Please refer to the COPYRIGHT
++ * file distributed with this source distribution.
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ *
++ */
++
++#include "common/system.h"
++
++#include "director/director.h"
++#include "director/cast.h"
++#include "director/movie.h"
++#include "director/picture.h"
++#include "director/window.h"
++#include "director/castmember/bitmap.h"
++#include "director/lingo/lingo.h"
++#include "director/lingo/lingo-object.h"
++#include "director/lingo/lingo-utils.h"
++#include "director/lingo/xtras/s/scrnxtra.h"
++
++/**************************************************
++ *
++ * USED IN:
++ * Forestia (Daddyoak, 1998) : album (impression du diplôme et des photos)
++ *
++ **************************************************/
++
++/*
++ * ScrnXtra (SCRNXTRA.X32), strict nécessaire d'après les scripts de l'album de Forestia (FALBUM, scripts 42 et 406) :
++ * new(xtra("scrnxtra")) puis StageToMember(gauche, haut, droite, bas, numéro) copie une zone de la scène dans le membre
++ * image « numéro » de la bibliothèque par défaut ; PrintOMatic l'imprime ensuite (append(page, member 1)).
++ */
++
++namespace Director {
++
++const char *ScrnXtra::xlibName = "scrnxtra";
++const XlibFileDesc ScrnXtra::fileNames[] = {
++	{ "SCRNXTRA",	nullptr },
++	{ nullptr,		nullptr },
++};
++
++static MethodProto xlibMethods[] = {
++	{ "new",	ScrnXtra::m_new,	0, 0,	500 },
++	{ nullptr, nullptr, 0, 0, 0 }
++};
++
++static BuiltinProto xlibBuiltins[] = {
++	{ "StageToMember", ScrnXtra::m_StageToMember, 5, 5, 500, HBLTIN },
++	{ nullptr, nullptr, 0, 0, 0, VOIDSYM }
++};
++
++ScrnXtraObject::ScrnXtraObject(ObjectType ObjectType) :Object<ScrnXtraObject>("scrnxtra") {
++	_objType = ObjectType;
++}
++
++bool ScrnXtraObject::hasProp(const Common::String &propName) {
++	return (propName == "name");
++}
++
++Datum ScrnXtraObject::getProp(const Common::String &propName) {
++	if (propName == "name")
++		return Datum(ScrnXtra::xlibName);
++	warning("ScrnXtra::getProp: unknown property '%s'", propName.c_str());
++	return Datum();
++}
++
++void ScrnXtra::open(ObjectType type, const Common::Path &path) {
++	ScrnXtraObject::initMethods(xlibMethods);
++	ScrnXtraObject *xobj = new ScrnXtraObject(type);
++	if (type == kXtraObj) {
++		g_lingo->_openXtras.push_back(xlibName);
++		g_lingo->_openXtraObjects.push_back(xobj);
++	}
++	g_lingo->exposeXObject(xlibName, xobj);
++	g_lingo->initBuiltIns(xlibBuiltins);
++}
++
++void ScrnXtra::close(ObjectType type) {
++	ScrnXtraObject::cleanupMethods();
++	g_lingo->_globalvars[xlibName] = Datum();
++}
++
++void ScrnXtra::m_new(int nargs) {
++	g_lingo->dropStack(nargs);
++	g_lingo->push(g_lingo->_state->me);
++}
++
++void ScrnXtra::m_StageToMember(int nargs) {
++	const int memberNum = g_lingo->pop().asInt();
++	const int bottom = g_lingo->pop().asInt();
++	const int right = g_lingo->pop().asInt();
++	const int top = g_lingo->pop().asInt();
++	const int left = g_lingo->pop().asInt();
++	g_lingo->push(Datum(0));
++
++	Window *window = g_director->getCurrentWindow();
++	Movie *movie = g_director->getCurrentMovie();
++	Graphics::ManagedSurface *stage = window ? window->getSurface() : nullptr;
++	Cast *cast = movie ? movie->getCast() : nullptr;
++	if (!stage || !cast || memberNum <= 0)
++		return;
++
++	Common::Rect r(left, top, right, bottom);
++	// « the stageLeft... » : coordonnées de l'écran, ramenées à la scène
++	Common::Rect dims = g_director->getStage()->_window->getInnerDimensions();
++	if (r.right > stage->w || r.bottom > stage->h)
++		r.translate(-dims.left, -dims.top);
++	r.clip(Common::Rect(stage->w, stage->h));
++	if (r.isEmpty())
++		return;
++
++	BitmapCastMember *bitmap = new BitmapCastMember(cast, memberNum);
++	bitmap->_picture = new Picture();
++	bitmap->_picture->_surface.copyFrom(stage->rawSurface().getSubArea(r));
++	if (stage->format.bytesPerPixel == 1) {
++		const int colors = MIN<int>(256, g_director->getPaletteColorCount());
++		memcpy(bitmap->_picture->_palette, g_director->getPalette(), colors * 3);
++		bitmap->_picture->_paletteColors = colors;
++	}
++	bitmap->_bitsPerPixel = stage->format.bytesPerPixel * 8;
++	bitmap->_initialRect = Common::Rect(r.width(), r.height());
++	bitmap->forceLoaded();
++	if (cast->getCastMemberInfo(memberNum) == nullptr)
++		cast->setCastMemberInfo(memberNum, new CastMemberInfo());
++	cast->setCastMember(memberNum, bitmap);
++	debugC(1, kDebugXObj, "ScrnXtra::StageToMember: %d,%d %dx%d -> membre %d", r.left, r.top, r.width(), r.height(), memberNum);
++}
++
++} // End of namespace Director
+diff --git a/engines/director/lingo/xtras/s/scrnxtra.h b/engines/director/lingo/xtras/s/scrnxtra.h
+new file mode 100644
+index 0000000000..1755a6b348
+--- /dev/null
++++ b/engines/director/lingo/xtras/s/scrnxtra.h
+@@ -0,0 +1,50 @@
++/* ScummVM - Graphic Adventure Engine
++ *
++ * ScummVM is the legal property of its developers, whose names
++ * are too numerous to list here. Please refer to the COPYRIGHT
++ * file distributed with this source distribution.
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ *
++ */
++
++#ifndef DIRECTOR_LINGO_XTRAS_S_SCRNXTRA_H
++#define DIRECTOR_LINGO_XTRAS_S_SCRNXTRA_H
++
++namespace Director {
++
++class ScrnXtraObject : public Object<ScrnXtraObject> {
++public:
++	ScrnXtraObject(ObjectType objType);
++
++	bool hasProp(const Common::String &propName) override;
++	Datum getProp(const Common::String &propName) override;
++};
++
++namespace ScrnXtra {
++
++extern const char *xlibName;
++extern const XlibFileDesc fileNames[];
++
++void open(ObjectType type, const Common::Path &path);
++void close(ObjectType type);
++
++void m_new(int nargs);
++void m_StageToMember(int nargs);
++
++} // End of namespace ScrnXtra
++
++} // End of namespace Director
++
++#endif
 diff --git a/engines/director/lingo/xtras/v/v12dbe.cpp b/engines/director/lingo/xtras/v/v12dbe.cpp
 new file mode 100644
 index 0000000000..e3fc38928f
@@ -11362,7 +12618,7 @@ index 0000000000..6387cfb6f3
 +
 +#endif
 diff --git a/engines/director/module.mk b/engines/director/module.mk
-index 39148d79e1..c0e365e436 100644
+index 39148d79e1..d3e2c71d42 100644
 --- a/engines/director/module.mk
 +++ b/engines/director/module.mk
 @@ -49,6 +49,7 @@ MODULE_OBJS = \
@@ -11381,7 +12637,7 @@ index 39148d79e1..c0e365e436 100644
  	lingo/xtras/a/audio.o \
  	lingo/xtras/b/border.o \
  	lingo/xtras/b/budapi.o \
-@@ -213,7 +215,10 @@ MODULE_OBJS = \
+@@ -213,9 +215,13 @@ MODULE_OBJS = \
  	lingo/xtras/o/oscheck.o \
  	lingo/xtras/p/paintx.o \
  	lingo/xtras/q/qtvrxtra.o \
@@ -11391,7 +12647,10 @@ index 39148d79e1..c0e365e436 100644
 +	lingo/xtras/v/v12dbe.o \
  	lingo/xtras/r/rtk.o \
  	lingo/xtras/s/scrnutil.o \
++	lingo/xtras/s/scrnxtra.o \
  	lingo/xtras/s/setmouse.o \
+ 	lingo/xtras/s/smacker.o \
+ 	lingo/xtras/s/staytoonedball.o \
 diff --git a/engines/director/movie.cpp b/engines/director/movie.cpp
 index f3d966f10c..48dc0b8c35 100644
 --- a/engines/director/movie.cpp
@@ -11581,7 +12840,7 @@ index a4d13e9e76..b377acac1e 100644
  	bool _currentMouseDownSpriteImmediate;
  	CastMemberID _currentKeyDownCastID;
 diff --git a/engines/director/score.cpp b/engines/director/score.cpp
-index f804086350..ab1653d0df 100644
+index f804086350..3cf31246f7 100644
 --- a/engines/director/score.cpp
 +++ b/engines/director/score.cpp
 @@ -41,6 +41,8 @@
@@ -11683,7 +12942,7 @@ index f804086350..ab1653d0df 100644
  
  	if (_haveInteractivity && !hasJump) {
  		if (!_movie->_inputEventQueue.empty() && !_window->frozenLingoStateCount()) {
-@@ -355,6 +406,23 @@ void Score::step() {
+@@ -355,6 +406,39 @@ void Score::step() {
  
  	update();
  
@@ -11704,10 +12963,51 @@ index f804086350..ab1653d0df 100644
 +		}
 +	}
 +
++	// endSprite des sous-sprites de boucles d'animation qui finissent (Forestia Junior : rebond du labyrinthe)
++	if (!FilmLoopCastMember::_pendingEndSprite.empty()) {
++		Common::Array<BehaviorElement> pending = FilmLoopCastMember::_pendingEndSprite;
++		FilmLoopCastMember::_pendingEndSprite.clear();
++		for (auto &b : pending) {
++			Datum inst = createScriptInstance(&b);
++			if (inst.type == OBJECT && inst.u.obj->getMethod("endSprite").type != VOIDSYM) {
++				debug(1, "sonde : endSprite du comportement %s d'une boucle d'animation", b.memberID.asString().c_str());
++				g_lingo->push(inst);
++				int fr = g_lingo->_state->callstack.size();
++				LC::call("endSprite", 1, false);
++				g_lingo->execute(fr);
++			}
++		}
++	}
++
  	if (debugChannelSet(-1, kDebugFewFramesOnly) || debugChannelSet(-1, kDebugScreenshot)) {
  		warning("Score::startLoop(): ran frame %0d", _vm->_framesRan);
  		_vm->_framesRan++;
-@@ -425,7 +493,32 @@ bool Score::isWaitingForNextFrame() {
+@@ -404,12 +488,22 @@ bool Score::isWaitingForNextFrame() {
+ 	bool goingTo = _nextFrame && _nextFrame != _curFrameNumber;
+ 
+ 	if (_waitForChannel) {
+-		if (_waitForChannelCue != 0 && _waitForChannelCue != -2) {
++		int cueState = -2;	// -2 : attendre la fin du son (comportement d'origine)
++		if (_waitForChannelCue > 0) {
++			// repère précis : on attend qu'il soit passé ; un repère que le son n'a pas ne peut jamais arriver, Director
++			// n'attend donc pas (Forestia, chapitre 4 repris par « Reprendre une aventure » : ambiance FORET1 en boucle
++			// sans repères dans le canal 1, l'intro restait figée à l'étiquette « pas »)
++			cueState = _soundManager->cueState(_waitForChannel, _waitForChannelCue);
++		} else if (_waitForChannelCue != 0 && _waitForChannelCue != -2) {
+ 			 // -1: next, -2: end, else specific cue point
+ 			 warning("STUB: Implement waiting for sound channel %d cue point %d", _waitForChannel, _waitForChannelCue);
+ 		}
+ 
+-		if (_soundManager->isChannelActive(_waitForChannel) && !goingTo) {
++		if (cueState == 0 && !goingTo) {
++			keepWaiting = true;
++		} else if (cueState == 1 || cueState == -1) {
++			_waitForChannel = 0;
++		} else if (_soundManager->isChannelActive(_waitForChannel) && !goingTo) {
+ 			keepWaiting = true;
+ 		} else {
+ 			_waitForChannel = 0;
+@@ -425,7 +519,32 @@ bool Score::isWaitingForNextFrame() {
  		}
  	} else if (_waitForVideoChannel) {
  		Channel *movieChannel = _channels[_waitForVideoChannel];
@@ -11741,7 +13041,7 @@ index f804086350..ab1653d0df 100644
  			keepWaiting = true;
  		} else {
  			_waitForVideoChannel = 0;
-@@ -508,14 +601,119 @@ void Score::updateCurrentFrame() {
+@@ -508,14 +627,119 @@ void Score::updateCurrentFrame() {
  
  		// Load the current sprite information into the _currentFrame data store.
  		// This copies in the frame data and updates _curFrameNumber.
@@ -11861,7 +13161,7 @@ index f804086350..ab1653d0df 100644
  	} else if (!_window->_playbackPaused) {
  		// Loading the same frame; e.g. "go to frame".
  		// This is mostly a no-op, however any sprite changes for
-@@ -671,7 +869,10 @@ void Score::update() {
+@@ -671,7 +895,10 @@ void Score::update() {
  		// exitFrame is not called in this case.
  		if (_haveInteractivity && !_window->_skipFrameAdvance && !_exitFrameCalled) {
  			// Exit the current frame. This can include scopeless ScoreScripts.
@@ -11873,7 +13173,7 @@ index f804086350..ab1653d0df 100644
  			_exitFrameCalled = true;
  			_skipIdle = false;
  		}
-@@ -777,6 +978,10 @@ void Score::update() {
+@@ -777,6 +1004,10 @@ void Score::update() {
  
  			_disableGoPlayUpdateStage = prevDis;
  		}
@@ -11884,7 +13184,7 @@ index f804086350..ab1653d0df 100644
  	}
  
  	bool sound1Changed = true;
-@@ -826,7 +1031,9 @@ void Score::update() {
+@@ -826,7 +1057,9 @@ void Score::update() {
  	count = _window->frozenLingoStateCount();
  	if (!_window->_playbackPaused) {
  		_exitFrameCalled = false;
@@ -11895,7 +13195,26 @@ index f804086350..ab1653d0df 100644
  			_movie->processEvent(kEventEnterFrame);
  		}
  	}
-@@ -1159,6 +1366,10 @@ bool Score::renderPrePaletteCycle(RenderMode mode) {
+@@ -1039,9 +1272,18 @@ void Score::updateSprites(RenderMode mode, bool withClean) {
+ 	}
+ }
+ 
++// Forestia 1 (passe 11) : un film ouvert dans une fenêtre (boîte « Quitter », aide) garde la palette de la SCÈNE ; ses
++// images sont converties vers elle (castmember/bitmap.cpp) au lieu d'imposer leur palette à tout l'écran (décor derrière
++// la boîte en fausses couleurs)
++static bool sondeMiawKeepsStagePalette(Window *w, DirectorEngine *vm) {
++	return w && w != vm->getStage() && vm->getGameId() && !strcmp(vm->getGameId(), "forestia");
++}
++
+ bool Score::renderPrePaletteCycle(RenderMode mode) {
+ 	if (_puppetPalette)
+ 		return false;
++	if (sondeMiawKeepsStagePalette(_window, _vm))
++		return false;
+ 
+ 	// Skip this if we don't have a palette instruction
+ 	CastMemberID currentPalette = _currentFrame->_mainChannels.palette.paletteId;
+@@ -1159,6 +1401,12 @@ bool Score::renderPrePaletteCycle(RenderMode mode) {
  void Score::setLastPalette() {
  	if (_puppetPalette)
  		return;
@@ -11903,10 +13222,21 @@ index f804086350..ab1653d0df 100644
 +	// palette système Windows, qui alternait avec celle de la scène à chaque image : couleurs psychédéliques)
 +	if (_window && _window != _vm->getStage() && _window->getMacWindow() && !_window->getMacWindow()->isVisible())
 +		return;
++	if (sondeMiawKeepsStagePalette(_window, _vm))
++		return;
  
  	bool isCachedPalette = false;
  	CastMemberID currentPalette = _currentFrame->_mainChannels.palette.paletteId;
-@@ -1668,7 +1879,8 @@ uint16 Score::getSpriteIDOfActiveWidget() {
+@@ -1207,6 +1455,8 @@ bool Score::isPaletteColorCycling() {
+ void Score::renderPaletteCycle(RenderMode mode) {
+ 	if (_puppetPalette)
+ 		return;
++	if (sondeMiawKeepsStagePalette(_window, _vm))
++		return;
+ 
+ 	// If the palette is defined in the frame and doesn't match
+ 	// the current one, set it
+@@ -1668,7 +1918,8 @@ uint16 Score::getSpriteIDOfActiveWidget() {
  }
  
  uint16 Score::getSpriteIDFromPos(Common::Point pos) {
@@ -11916,7 +13246,7 @@ index f804086350..ab1653d0df 100644
  		CollisionTest test = _channels[i]->isMouseIn(pos);
  		if (test == kCollisionYes)
  			return i;
-@@ -1679,20 +1891,81 @@ uint16 Score::getSpriteIDFromPos(Common::Point pos) {
+@@ -1679,20 +1930,166 @@ uint16 Score::getSpriteIDFromPos(Common::Point pos) {
  	return 0;
  }
  
@@ -11941,8 +13271,7 @@ index f804086350..ab1653d0df 100644
 -	for (int i = _channels.size() - 1; i >= 0; i--) {
 +	uint16 found = 0;
 +	for (int i : channelsFrontToBack()) {
- 		CollisionTest test = _channels[i]->isMouseIn(pos);
--		if (test == kCollisionYes && _channels[i]->_sprite->respondsToMouse())
++		CollisionTest test = _channels[i]->isMouseIn(pos);
 +		if (test == kCollisionYes && (_channels[i]->_sprite->respondsToMouse() || channelInstancesHandle(_channels[i], false))) {
 +			found = i;
 +			break;
@@ -11981,12 +13310,98 @@ index f804086350..ab1653d0df 100644
 +				found = best;
 +		}
 +	}
++	// Forestia 1 au doigt seulement (la souris garde les règles ci-dessus) :
++	// 1. sprite à encre « pixels dessinés seulement » (pattes du cheval, clé de la tour) : un doigt dans son rectangle
++	//    le touche, si rien de cliquable n'est devant lui (ou seulement un grand décor derrière) ;
++	// 2. petites cibles (un côté de moins de 40 px, l'autre de 80 au plus : clé tendue par Jack 22x54, manettes 21x22,
++	//    clé de la tour 33x32) : la plus proche à 22 px, si le doigt ne touche rien ou seulement un grand décor.
++	if (pos.x >= 0 && pos.y >= 0 && _vm->getGameId() && !strcmp(_vm->getGameId(), "forestia") && _vm->sondeTouchActive()) {
++		Common::Rect fb = found ? _channels[found]->getBbox() : Common::Rect();
++		if (!found || fb.width() * fb.height() > 200 * 200) {
++			uint16 best = 0;
++			for (int i : channelsFrontToBack()) {
++				if (found && i == found)
++					break;	// les sprites derrière le décor touché restent derrière
++				Channel *c = _channels[i];
++				if (i == 110 || !c->_visible || !c->_sprite || !c->_sprite->_cast)	// 110 : curseur dessiné par le jeu, sous le doigt
++					continue;
++				Common::Rect b = c->getBbox();
++				if (b.isEmpty() || b.width() * b.height() > 200 * 200 || !b.contains(pos))
++					continue;
++				if (c->_sprite->respondsToMouse() || channelInstancesHandle(c, false)) {
++					best = i;
++					break;
++				}
++			}
++			if (!best) {
++				const int R = 22;
++				int bestD = R * R + 1;
++				for (int i : channelsFrontToBack()) {
++					Channel *c = _channels[i];
++					if (i == 110 || !c->_visible || !c->_sprite || !c->_sprite->_cast)	// 110 : curseur dessiné par le jeu, sous le doigt
++						continue;
++					Common::Rect b = c->getBbox();
++					if (b.isEmpty() || MIN(b.width(), b.height()) >= 40 || MAX(b.width(), b.height()) > 80)
++						continue;
++					if (!(c->_sprite->respondsToMouse() || channelInstancesHandle(c, false)))
++						continue;
++					int dx = pos.x < b.left ? b.left - pos.x : (pos.x >= b.right ? pos.x - b.right + 1 : 0);
++					int dy = pos.y < b.top ? b.top - pos.y : (pos.y >= b.bottom ? pos.y - b.bottom + 1 : 0);
++					int d = dx * dx + dy * dy;
++					if (d == 0 && found)
++						continue;	// sous le doigt mais derrière le décor touché
++					if (d < bestD) {
++						bestD = d;
++						best = i;
++					}
++				}
++			}
++			// 3. menu (FRST) : les mots écrits près d'une zone (« Refaire le jeu » sous la moitié droite du médaillon de
++			//    la boîte à jeux) ne répondent pas : un toucher qui ne vise rien va à la zone cliquable la plus proche si
++			//    elle est à moins de 60 px et sans ambiguïté (la suivante au moins deux fois plus loin)
++			if (!best && !found && _movie && _movie->getMacName().hasPrefixIgnoreCase("FRST")) {
++				int d1 = 0x7fffffff, d2 = 0x7fffffff;
++				uint16 b1 = 0;
++				for (int i : channelsFrontToBack()) {
++					Channel *c = _channels[i];
++					if (i == 110 || !c->_visible || !c->_sprite || !c->_sprite->_cast)	// 110 : curseur dessiné par le jeu, sous le doigt
++						continue;
++					if (!(c->_sprite->respondsToMouse() || channelInstancesHandle(c, false)))
++						continue;
++					Common::Rect b = c->getBbox();
++					if (b.isEmpty())
++						continue;
++					int dx = pos.x < b.left ? b.left - pos.x : (pos.x >= b.right ? pos.x - b.right + 1 : 0);
++					int dy = pos.y < b.top ? b.top - pos.y : (pos.y >= b.bottom ? pos.y - b.bottom + 1 : 0);
++					int d = dx * dx + dy * dy;
++					if (d < d1) {
++						d2 = d1;
++						d1 = d;
++						b1 = i;
++					} else if (d < d2) {
++						d2 = d;
++					}
++				}
++				if (b1 && d1 <= 60 * 60 && (d2 / 4) >= d1)	// à 60 px au plus, la suivante deux fois plus loin (carrés : /4)
++					best = b1;
++			}
++			if (best) {
++				debug(1, "sonde : Forestia au doigt : toucher en %d,%d rendu au sprite %d (au lieu de %d)", pos.x, pos.y, best, found);
++				found = best;
++			}
++		}
++	}
 +	return found;
++}
++
++bool DirectorEngine::sondeTouchActive() const {
++	return _sondeTouchHeld || g_system->getMillis() < _sondeSwallowUntil;
 +}
 +
 +uint16 Score::getRolloverSpriteIDFromPos(Common::Point pos) {
 +	for (int i : channelsFrontToBack()) {
-+		CollisionTest test = _channels[i]->isMouseIn(pos);
+ 		CollisionTest test = _channels[i]->isMouseIn(pos);
+-		if (test == kCollisionYes && _channels[i]->_sprite->respondsToMouse())
 +		if (test == kCollisionYes && (_channels[i]->_sprite->respondsToRollover() || channelInstancesHandle(_channels[i], true)))
  			return i;
  		else if (test == kCollisionHole)
@@ -12002,7 +13417,7 @@ index f804086350..ab1653d0df 100644
  		CollisionTest test = _channels[i]->isMouseIn(pos);
  		if (test == kCollisionYes && _channels[i]->_sprite->isActive())
  			return i;
-@@ -1722,6 +1995,7 @@ uint16 Score::getRollOverSpriteIDFromPos(Common::Point pos) {
+@@ -1722,6 +2119,7 @@ uint16 Score::getRollOverSpriteIDFromPos(Common::Point pos) {
  Common::Array<Channel *> Score::getSpriteIntersections(const Common::Rect &r) {
  	Common::Array<Channel *> intersections;
  	Common::Array<Channel *> appendix;
@@ -12010,7 +13425,7 @@ index f804086350..ab1653d0df 100644
  
  	for (uint i = 0; i < _channels.size(); i++) {
  		if (!_channels[i]->isEmpty() && !r.findIntersectingRect(_channels[i]->getBbox()).isEmpty()) {
-@@ -1731,9 +2005,19 @@ Common::Array<Channel *> Score::getSpriteIntersections(const Common::Rect &r) {
+@@ -1731,9 +2129,19 @@ Common::Array<Channel *> Score::getSpriteIntersections(const Common::Rect &r) {
  				appendix.push_back(_channels[i]);
  			} else {
  				intersections.push_back(_channels[i]);
@@ -12030,7 +13445,7 @@ index f804086350..ab1653d0df 100644
  	for (auto &ch : appendix) {
  		intersections.push_back(ch);
  	}
-@@ -1741,6 +2025,31 @@ Common::Array<Channel *> Score::getSpriteIntersections(const Common::Rect &r) {
+@@ -1741,6 +2149,31 @@ Common::Array<Channel *> Score::getSpriteIntersections(const Common::Rect &r) {
  	return intersections;
  }
  
@@ -12062,7 +13477,7 @@ index f804086350..ab1653d0df 100644
  uint16 Score::getSpriteIdByMemberId(CastMemberID id) {
  	for (uint i = 0; i < _channels.size(); i++)
  		if (_channels[i]->_sprite->_castId == id)
-@@ -1987,6 +2296,10 @@ void Score::loadFrames(Common::SeekableReadStreamEndian &stream, uint16 version,
+@@ -1987,6 +2420,10 @@ void Score::loadFrames(Common::SeekableReadStreamEndian &stream, uint16 version,
  				_numChannelsDisplayed = 120;    // D6
  
  			_framesStream->readUint16(); // Skip
@@ -12134,7 +13549,7 @@ index 413ac7efb8..448cb1fc36 100644
  	Cursor _defaultCursor;
  	CursorRef _currentCursor;
 diff --git a/engines/director/sound.cpp b/engines/director/sound.cpp
-index 4767258418..42323196ed 100644
+index 4767258418..35d0866d93 100644
 --- a/engines/director/sound.cpp
 +++ b/engines/director/sound.cpp
 @@ -25,6 +25,8 @@
@@ -12146,7 +13561,7 @@ index 4767258418..42323196ed 100644
  #include "common/macresman.h"
  #include "common/substream.h"
  
-@@ -96,6 +98,97 @@ void DirectorSound::playFile(Common::String filename, int soundChannel) {
+@@ -96,6 +98,115 @@ void DirectorSound::playFile(Common::String filename, int soundChannel) {
  	// Set the last played sound so that cast member 0 in the sound channel doesn't stop this file.
  	setLastPlayedSound(soundChannel, SoundID(), false);
  	_channels[soundChannel]->fromLastMovie = false;
@@ -12210,6 +13625,24 @@ index 4767258418..42323196ed 100644
 +	}
 +}
 +
++int DirectorSound::cueState(int soundChannel, int cue) {
++	SoundChannel *channel = _channels.getValOrDefault(soundChannel, nullptr);
++	if (!channel)
++		return -1;
++	Common::Array<int32> times = channel->fileCuePoints;
++	if (channel->lastPlayedSound.type == kSoundCast) {
++		Movie *movie = _window->getCurrentMovie();
++		CastMember *member = movie ? movie->getCastMember(CastMemberID(channel->lastPlayedSound.u.cast.member, channel->lastPlayedSound.u.cast.castLib)) : nullptr;
++		if (member && member->_type == kCastSound)
++			times = ((SoundCastMember *)member)->_cuePoints;
++	}
++	if (cue < 1 || cue > (int)times.size())
++		return -1;
++	if (!_mixer->isSoundHandleActive(channel->handle))
++		return 1;
++	return (int32)_mixer->getSoundElapsedTime(channel->handle) >= times[cue - 1] ? 1 : 0;
++}
++
 +bool DirectorSound::isPastCuePoint(int soundChannel, const Datum &cue) {
 +	SoundChannel *channel = _channels.getValOrDefault(soundChannel, nullptr);
 +	if (!channel)
@@ -12244,7 +13677,65 @@ index 4767258418..42323196ed 100644
  }
  
  void DirectorSound::playMCI(Audio::AudioStream &stream, uint32 from, uint32 to) {
-@@ -513,6 +606,8 @@ void DirectorSound::changingMovie() {
+@@ -128,18 +239,36 @@ void DirectorSound::setChannelPitchShift(int soundChannel, int pitchShiftPercent
+ }
+ 
+ 
+-void DirectorSound::playStream(Audio::AudioStream &stream, int soundChannel) {
++// La voie du mixeur doit être arrêtée avant : le mixeur ne lit plus ce flux
++void DirectorSound::releaseOwnedLoop(SoundChannel *channel) {
++	if (!channel || !channel->loopOwned)
++		return;
++	if (channel->loopPtr && dynamic_cast<Audio::AudioStream *>(channel->loopPtr) == channel->loopOwned)
++		channel->loopPtr = nullptr;
++	delete channel->loopOwned;
++	channel->loopOwned = nullptr;
++}
++
++void DirectorSound::playStream(Audio::AudioStream &stream, int soundChannel, bool ownLoop) {
+ 	if (!assertChannel(soundChannel))
+ 		return;
+ 
+ 	cancelFade(soundChannel);
+ 
+ 	_mixer->stopHandle(_channels[soundChannel]->handle);
++	if (_channels[soundChannel]->loopOwned != &stream)
++		releaseOwnedLoop(_channels[soundChannel]);
+ 
+ 	setChannelDefaultVolume(soundChannel);
+ 
+-
+-	_mixer->playStream(Audio::Mixer::kSFXSoundType, &_channels[soundChannel]->handle, &stream, -1, getChannelVolume(soundChannel));
++	if (ownLoop)
++		_channels[soundChannel]->loopOwned = &stream;
++	// nouveau départ : les repères du son repartent du début
++	_channels[soundChannel]->lastCuePointIndex = -1;
++	_channels[soundChannel]->cueIterations = 0;
++	_channels[soundChannel]->cueLoopStart = 0;
++	_mixer->playStream(Audio::Mixer::kSFXSoundType, &_channels[soundChannel]->handle, &stream, -1, getChannelVolume(soundChannel), 0,
++		ownLoop ? DisposeAfterUse::NO : DisposeAfterUse::YES);
+ 	_channels[soundChannel]->originalRate = (int)_mixer->getChannelRate(_channels[soundChannel]->handle);
+ 	if (_channels[soundChannel]->pitchShiftPercent != 100) {
+ 		_mixer->setChannelRate(_channels[soundChannel]->handle, _channels[soundChannel]->originalRate*_channels[soundChannel]->pitchShiftPercent/100);
+@@ -177,6 +306,8 @@ void DirectorSound::playCastMember(CastMemberID memberID, int soundChannel, bool
+ 			// If there is a loopable stream specified, set the loop to expire by itself
+ 			if (_channels[soundChannel]->loopPtr) {
+ 				debugC(5, kDebugSound, "DirectorSound::playCastMember(): telling loop in channel %d to stop", soundChannel);
++				if (!_mixer->isSoundHandleActive(_channels[soundChannel]->handle))
++					debugC(1, kDebugSound, "DirectorSound::playCastMember(): boucle de la voie %d déjà finie par le mixeur (gardée par Director)", soundChannel);
+ 				_channels[soundChannel]->loopPtr->setRemainingIterations(1);
+ 				_channels[soundChannel]->loopPtr = nullptr;
+ 			}
+@@ -223,7 +354,7 @@ void DirectorSound::playCastMember(CastMemberID memberID, int soundChannel, bool
+ 					_channels[soundChannel]->loopPtr = dynamic_cast<Audio::LoopableAudioStream *>(as);
+ 				else
+ 					_channels[soundChannel]->loopPtr = nullptr;
+-				playStream(*as, soundChannel);
++				playStream(*as, soundChannel, _channels[soundChannel]->loopPtr != nullptr);
+ 				debugC(5, kDebugSound, "DirectorSound::playCastMember(): playing cast ID %s, channel %d, looping %d, stopOnZero %d, forPuppet %d, volume %d", memberID.asString().c_str(), soundChannel, looping, stopOnZero, forPuppet, _channels[soundChannel]->volume);
+ 				setLastPlayedSound(soundChannel, memberID, stopOnZero);
+ 			}
+@@ -513,6 +644,8 @@ void DirectorSound::changingMovie() {
  
  void DirectorSound::setLastPlayedSound(int soundChannel, SoundID soundId, bool stopOnZero) {
  	_channels[soundChannel]->lastPlayedSound = soundId;
@@ -12253,12 +13744,37 @@ index 4767258418..42323196ed 100644
  	_channels[soundChannel]->stopOnZero = stopOnZero;
  	_channels[soundChannel]->movieChanged = false;
  }
-@@ -755,16 +850,39 @@ uint8 DirectorSound::getChannelFaderR(int channel) {
+@@ -534,6 +667,7 @@ void DirectorSound::stopSound(int soundChannel) {
+ 		_channels[soundChannel]->loopPtr = nullptr;
+ 	cancelFade(soundChannel);
+ 	_mixer->stopHandle(_channels[soundChannel]->handle);
++	releaseOwnedLoop(_channels[soundChannel]);
+ 	setLastPlayedSound(soundChannel, SoundID());
+ 	_channels[soundChannel]->fromLastMovie = false;
+ 	return;
+@@ -550,6 +684,7 @@ void DirectorSound::stopSound() {
+ 		cancelFade(it._key);
+ 
+ 		_mixer->stopHandle(it._value->handle);
++		releaseOwnedLoop(it._value);
+ 		setLastPlayedSound(it._key, SoundID());
+ 		it._value->fromLastMovie = false;
+ 	}
+@@ -754,17 +889,50 @@ uint8 DirectorSound::getChannelFaderR(int channel) {
+ 	return _mixer->getChannelFaderR(_channels[channel]->handle);
  }
  
++extern int g_cuePassedChannel;
++extern int g_cuePassedNumber;
++extern char g_cuePassedName[128];
++extern bool g_cuePassedArgsSet;
++
  void DirectorSound::processCuePoints() {
 +	// Events are sent after the scan: a cuePassed handler may stop sounds and change _channels
 +	Common::Array<int> passed;
++	// arguments de cuePassed (canal, numéro du repère à partir de 1, nom) de chaque repère passé
++	Common::Array<int> passedChannel;
++	Common::Array<Common::String> passedName;
  	for (auto &it : _channels) {
  		SoundChannel *channel = it._value;
 +		if (!channel)
@@ -12276,6 +13792,8 @@ index 4767258418..42323196ed 100644
 +				if (channel->fileCuePoints[i] > (int32)elapsedTime)
 +					break;
 +				passed.push_back(i);
++				passedChannel.push_back(it._key);
++				passedName.push_back(i < channel->fileCueNames.size() ? channel->fileCueNames[i] : Common::String());
 +				channel->lastCuePointIndex = i;
 +				debugC(1, kDebugSound, "processCuePoints: repère %d du fichier, canal %d", i + 1, it._key);
 +			}
@@ -12295,49 +13813,113 @@ index 4767258418..42323196ed 100644
  
  			if (soundCast->_cuePoints.empty())
  				continue;
-@@ -782,12 +900,15 @@ void DirectorSound::processCuePoints() {
+@@ -774,6 +942,19 @@ void DirectorSound::processCuePoints() {
+ 			if (!elapsedTime)
+ 				continue;
+ 
++			// son en boucle : à chaque nouveau tour, les repères repassent (Forestia F_332 : la foudre de la tour,
++			// repère « foudre » d'AMBIENCE TEMPLE, attendue en haut de la tour bien après le premier tour)
++			if (channel->loopPtr) {
++				int iterations = (int)channel->loopPtr->getCompleteIterations();
++				if (iterations > channel->cueIterations) {
++					channel->cueIterations = iterations;
++					channel->cueLoopStart = elapsedTime;
++					channel->lastCuePointIndex = -1;
++					debugC(5, kDebugSound, "processCuePoints: canal %d, tour %d de la boucle", it._key, iterations + 1);
++				}
++				elapsedTime -= MIN(elapsedTime, channel->cueLoopStart);
++			}
++
+ 			for (uint i = channel->lastCuePointIndex + 1; i < soundCast->_cuePoints.size(); i++) {
+ 				int32 cuePoint = soundCast->_cuePoints[i];
+ 
+@@ -782,12 +963,27 @@ void DirectorSound::processCuePoints() {
  
  				debugC(5, kDebugSound, "DirectorSound::processCuePoints(): cue point %d reached on channel %d", cuePoint, it._key);
  
 -				_window->getCurrentMovie()->processEvent(kEventCuePassed, i);
 +				passed.push_back(i);
++				passedChannel.push_back(it._key);
++				passedName.push_back(i < soundCast->_cuePointNames.size() ? soundCast->_cuePointNames[i] : Common::String());
  
  				channel->lastCuePointIndex = i;
  			}
  		}
  	}
-+	for (int i : passed)
-+		if (_window->getCurrentMovie())
-+			_window->getCurrentMovie()->processEvent(kEventCuePassed, i);
++	for (uint k = 0; k < passed.size(); k++) {
++		if (!_window->getCurrentMovie())
++			continue;
++		// arguments de « on cuePassed channelID, cuePointNumber, cuePointName » (lingo-events.cpp)
++		g_cuePassedChannel = passedChannel[k];
++		g_cuePassedNumber = passed[k] + 1;
++		Common::strlcpy(g_cuePassedName, passedName[k].c_str(), sizeof(g_cuePassedName));
++		g_cuePassedArgsSet = true;
++		debugC(1, kDebugSound, "processCuePoints: cuePassed(canal %d, %d, \"%s\")", passedChannel[k], passed[k] + 1, passedName[k].c_str());
++		// pas de remise à faux après l'appel : le gestionnaire peut s'exécuter plus tard (contexte Lingo gelé),
++		// il doit alors recevoir les valeurs de ce repère (seul cuePassed les lit)
++		_window->getCurrentMovie()->processEvent(kEventCuePassed, passed[k]);
++	}
  }
  
  
 diff --git a/engines/director/sound.h b/engines/director/sound.h
-index 6c895163dc..c91591e2cd 100644
+index 6c895163dc..de055c652d 100644
 --- a/engines/director/sound.h
 +++ b/engines/director/sound.h
-@@ -147,6 +147,9 @@ struct SoundChannel {
+@@ -147,6 +147,13 @@ struct SoundChannel {
  	int originalRate;
  	FadeParams *fade;
  	int lastCuePointIndex;
++	// son de la distribution en boucle : ses repères repassent à chaque tour (Director) ; tours déjà vus et début
++	// du tour en cours (ms écoulées du mixeur)
++	int cueIterations;
++	uint32 cueLoopStart;
 +	// repères (ms, noms) d'un fichier son externe (marqueurs AIFF), pour isPastCuePoint
 +	Common::Array<int32> fileCuePoints;
 +	Common::Array<Common::String> fileCueNames;
  
  	// a non-zero sound ID if the channel is a puppet. i.e. it's controlled by lingo
  	SoundID puppet;
-@@ -231,6 +234,9 @@ public:
+@@ -159,10 +166,14 @@ struct SoundChannel {
+ 	// Pointer for keeping track of a looping sound, used to signal
+ 	// a stop at the end of a loop.
+ 	Audio::LoopableAudioStream *loopPtr;
++	// Boucle détenue par Director (passée au mixeur sans qu'il la libère) : le mixeur supprime un flux arrivé au bout
++	// (boucle aux bornes hors du son, fin anticipée) et loopPtr pendouillait : plantage sur l'iPad au retour du membre 0
++	// dans la piste son (setRemainingIterations sur mémoire libérée). Libérée seulement après l'arrêt de la voie.
++	Audio::AudioStream *loopOwned;
+ 
+ 	SoundChannel(): handle(), lastPlayedSound(SoundID()), stopOnZero(true), fromLastMovie(false), volume(255), originalRate(-1),
+-		pitchShiftPercent(100), fade(nullptr), puppet(SoundID()), newPuppet(false), movieChanged(false), loopPtr(nullptr),
+-		lastCuePointIndex(-1) {}
++		pitchShiftPercent(100), fade(nullptr), puppet(SoundID()), newPuppet(false), movieChanged(false), loopPtr(nullptr), loopOwned(nullptr),
++		lastCuePointIndex(-1), cueIterations(0), cueLoopStart(0) {}
+ };
+ 
+ class DirectorSound {
+@@ -190,7 +201,8 @@ public:
+ 	SoundChannel *getChannel(int soundChannel);
+ 	void playFile(Common::String filename, int soundChannel);
+ 	void playMCI(Audio::AudioStream &stream, uint32 from, uint32 to);
+-	void playStream(Audio::AudioStream &stream, int soundChannel);
++	void playStream(Audio::AudioStream &stream, int soundChannel, bool ownLoop = false);
++	void releaseOwnedLoop(SoundChannel *channel);
+ 	void playSound(SoundID soundId, int soundChannel, bool forPuppet = false);
+ 	void playCastMember(CastMemberID memberID, int soundChannel, bool forPuppet = false);
+ 	void playExternalSound(uint16 menu, uint16 submenu, int soundChannel);
+@@ -231,6 +243,10 @@ public:
  	void setChannelPitchShift(int soundChannel, int pitchShiftPercent);
  
  	void processCuePoints();
 +	// isPastCuePoint(sound n, repère) : repère = numéro (1..) ou nom
 +	bool isPastCuePoint(int soundChannel, const Datum &cue);
++	int cueState(int soundChannel, int cue);	// repère n (1..) : -1 absent, 0 pas encore, 1 passé
 +	void readFileCuePoints(const Common::String &filename, SoundChannel *channel);
  
  private:
  	void setLastPlayedSound(int soundChannel, SoundID soundId, bool stopOnZero = true);
 diff --git a/engines/director/sprite.cpp b/engines/director/sprite.cpp
-index cd001b885a..cbe21a92c3 100644
+index cd001b885a..da9e4ad6b3 100644
 --- a/engines/director/sprite.cpp
 +++ b/engines/director/sprite.cpp
 @@ -21,6 +21,8 @@
@@ -12392,7 +13974,7 @@ index cd001b885a..cbe21a92c3 100644
  bool Sprite::respondsToMouse() {
  	if (_moveable)
  		return true;
-@@ -357,11 +388,25 @@ bool Sprite::respondsToMouse() {
+@@ -357,12 +388,37 @@ bool Sprite::respondsToMouse() {
  
  	// A movie cast member is interactive only when its scripts are enabled:
  	// its embedded movie may then have mouse handlers to route clicks into.
@@ -12414,13 +13996,25 @@ index cd001b885a..cbe21a92c3 100644
 +					|| sc->_functionHandlers.contains("mouseDown") || sc->_functionHandlers.contains("mouseUp"))
 +				return true;
 +		}
-+		if (_behaviors.size() > 0)
+ 		if (_behaviors.size() > 0)
 +			return false;
 +	} else if (g_director->getVersion() >= 600) {
- 		if (_behaviors.size() > 0)
++		// Forestia 1 : un sprite dont les comportements n'ont ni mouseDown ni mouseUp (curseur au survol seulement)
++		// laisse le clic au sprite du dessous (album : le mot « IMPRIMER » posé sur son bouton). Comportement introuvable :
++		// on garde la règle d'origine (le sprite prend le clic).
++		const bool forestia1 = g_director->getGameId() && !strcmp(g_director->getGameId(), "forestia");
++		if (forestia1 && _behaviors.size() > 0) {
++			for (auto &b : _behaviors) {
++				ScriptContext *sc = _movie->getScriptContext(kScoreScript, b.memberID);
++				if (!sc || sc->_eventHandlers.contains(kEventMouseDown) || sc->_eventHandlers.contains(kEventMouseUp)
++						|| sc->_functionHandlers.contains("mouseDown") || sc->_functionHandlers.contains("mouseUp"))
++					return true;
++			}
++		} else if (_behaviors.size() > 0)
  			return true;
  	}
-@@ -387,6 +432,14 @@ bool Sprite::isActive() {
+ 
+@@ -387,6 +443,14 @@ bool Sprite::isActive() {
  	if (_cast && _cast->_type == kCastButton)
  		return true;
  
@@ -12435,7 +14029,7 @@ index cd001b885a..cbe21a92c3 100644
  	return (_movie->getScriptContext(kScoreScript, _scriptId) != nullptr)
  		|| (_movie->getScriptContext(kCastScript, _castId) != nullptr);
  }
-@@ -513,14 +566,37 @@ Common::Rect Sprite::getBbox(bool unstretched) {
+@@ -513,14 +577,37 @@ Common::Rect Sprite::getBbox(bool unstretched) {
  	Common::Rect result(_width, _height);
  	// If this is a cast member, use the cast member's getBbox function
  	// so we start with a rect containing the correct registration offset.
@@ -12475,7 +14069,7 @@ index cd001b885a..cbe21a92c3 100644
  	return result;
  
  }
-@@ -633,7 +709,8 @@ void Sprite::setCast(CastMemberID memberID, bool replaceDims) {
+@@ -633,7 +720,8 @@ void Sprite::setCast(CastMemberID memberID, bool replaceDims) {
  			case kCastDigitalVideo:
  				// A video the score sizes to 0x0 is intentionally invisible (a
  				// hidden timing/audio clock); keep it, don't force native size.
@@ -12510,8 +14104,21 @@ index ab13f38f82..94b7e1d973 100644
  
  	uint32 _spriteListIdx;	 // D6+
  	SpriteInfo _spriteInfo; // D6+
+diff --git a/engines/director/types.h b/engines/director/types.h
+index 1a28d53165..a8bbcf2d9a 100644
+--- a/engines/director/types.h
++++ b/engines/director/types.h
+@@ -451,7 +451,7 @@ struct CastMemberID {
+ 	int toMultiplex() {
+ 		if (castLib < 0)
+ 			return member;
+-		return (member % 0x20000) + ((castLib - 1) << 17);
++		return (member % 0x20000) + (castLib - 1) * 0x20000;	// même valeur, sans décalage d'un négatif (castLib 0 : UBSan)
+ 	}
+ };
+ 
 diff --git a/engines/director/util.cpp b/engines/director/util.cpp
-index c4fa2d0ec7..536bfc4a6b 100644
+index c4fa2d0ec7..04ce738e82 100644
 --- a/engines/director/util.cpp
 +++ b/engines/director/util.cpp
 @@ -971,6 +971,20 @@ Common::Path findMoviePath(const Common::String &path, bool currentFolder, bool
@@ -12535,7 +14142,48 @@ index c4fa2d0ec7..536bfc4a6b 100644
  Common::Path findXLibPath(const Common::String &path, bool currentFolder, bool searchPaths) {
  	const char *extsD3[] = { ".DLL", nullptr };
  	const char *extsD5[] = { ".DLL", ".X16", ".X32", nullptr };
-@@ -1866,7 +1880,8 @@ static int getCharEquality(Common::u32char_type_t ch) {
+@@ -1236,7 +1250,7 @@ int32 RandomState::getRandom(int32 range) {
+ 	if (_seed == 0)
+ 		init(32);
+ 
+-	res = perlin(genNextRandom() * 71);
++	res = perlin((int32)((uint32)genNextRandom() * 71u));	// débordement voulu, en non signé (UBSan)
+ 
+ 	if (range > 0)
+ 		res = ((res & 0x7fffffff) % range);
+@@ -1252,11 +1266,11 @@ static const uint32 masks[31] = {
+ };
+ 
+ void RandomState::init(int len) {
+-	if (len < 2 || len > 32) {
++	if (len < 2 || len >= 32) {	// 1 << 32 : comportement indéfini
+ 		len = 32;
+ 		_len = (uint32)-1; // Since we cannot shift 32 bits
+ 	} else {
+-		_len = (1 << len) - 1;
++		_len = (1u << len) - 1;
+ 	}
+ 
+ 	setSeed(macTimeSeed(), false);
+@@ -1275,11 +1289,13 @@ int32 RandomState::genNextRandom() {
+ int32 RandomState::perlin(int32 val) {
+ 	int32 res;
+ 
+-	val = ((val << 13) ^ val) - (val >> 21);
++	// mêmes calculs qu'avant, mais les débordements voulus sont faits en non signé (comportement défini)
++	val = (int32)((((uint32)val << 13) ^ (uint32)val) - (uint32)(val >> 21));
+ 
+-	res = (val * (val * val * 15731 + 789221) + 1376312589) & 0x7fffffff;
+-	res += val;
+-	res = ((res << 13) ^ res) - (res >> 21);
++	const uint32 v = (uint32)val;
++	res = (int32)((v * (v * v * 15731u + 789221u) + 1376312589u) & 0x7fffffff);
++	res = (int32)((uint32)res + v);
++	res = (int32)((((uint32)res << 13) ^ (uint32)res) - (uint32)(res >> 21));
+ 
+ 	return res;
+ }
+@@ -1866,7 +1882,8 @@ static int getCharEquality(Common::u32char_type_t ch) {
  	if (pl == Common::kPlatformWindows && lang != Common::JA_JPN && version < 600)
  		return equalityTableD5win[num];
  
@@ -12558,10 +14206,24 @@ index 661346710d..6386ddc124 100644
  Common::Path findAudioPath(const Common::String &path, bool currentFolder = true, bool searchPaths = true);
  
 diff --git a/engines/director/window.cpp b/engines/director/window.cpp
-index 4939cb0234..a1d66d9fa4 100644
+index 4939cb0234..e9c55d7818 100644
 --- a/engines/director/window.cpp
 +++ b/engines/director/window.cpp
-@@ -34,6 +34,8 @@
+@@ -19,10 +19,13 @@
+  *
+  */
+ 
++#define FORBIDDEN_SYMBOL_EXCEPTION_getenv	// SONDE_HIDE_POINTER (parcours de test sur Mac)
++
+ #include "common/debug.h"
+ #include "common/file.h"
+ #include "common/system.h"
+ #include "common/macresman.h"
++#include "common/config-manager.h"
+ 
+ #include "graphics/macgui/macwindowmanager.h"
+ 
+@@ -34,6 +37,8 @@
  #include "director/lingo/lingo-profiler.h"
  #include "director/movie.h"
  #include "director/window.h"
@@ -12570,7 +14232,55 @@ index 4939cb0234..a1d66d9fa4 100644
  #include "director/score.h"
  #include "director/channel.h"
  #include "director/sound.h"
-@@ -254,6 +256,10 @@ bool Window::render(bool forceRedraw, Graphics::ManagedSurface *blitTo) {
+@@ -174,6 +179,38 @@ void Window::drawChannelBox(Director::Movie *currentMovie, Graphics::ManagedSurf
+ 	}
+ }
+ 
++// Forestia Junior au doigt : le curseur-sprite 110 reste dessiné là où le doigt s'est posé. Quand il n'a qu'une forme de
++// pointeur (main, flèche, survol de zone), il n'apporte rien sans souris : on ne le DESSINE pas. Un objet porté (goutte,
++// bûche, fruit, pinceau), la loupe et les flèches du labyrinthe restent visibles. Seul le dessin change : « the visible »
++// et le membre lus par Lingo ne bougent pas. Actif sur iOS (album_hide_pointer_sprite, défaut vrai dans ios7_options.mm)
++// ou sur Mac avec SONDE_HIDE_POINTER=1 (parcours de test).
++static bool sondeHidePointerSprite(Score *score, Channel *ch) {
++	static int on = -1;
++	if (on < 0) {
++		on = 0;
++		if (g_director->getGameId() && !strcmp(g_director->getGameId(), "forestiajr"))
++#ifdef IPHONE
++			on = ConfMan.getBool("album_hide_pointer_sprite");	// défaut vrai (ios7_options.mm), réglable dans scummvm.ini
++#else
++			on = getenv("SONDE_HIDE_POINTER") != nullptr || (ConfMan.hasKey("album_hide_pointer_sprite") && ConfMan.getBool("album_hide_pointer_sprite"));
++#endif
++	}
++	if (!on || score->_channels.size() <= 110 || ch != score->_channels[110] || !ch->_sprite || !ch->_sprite->_cast)
++		return false;
++	CastMemberInfo *info = ch->_sprite->_cast->getInfo();
++	if (!info)
++		return false;
++	// relevé des membres donnés au sprite 110 par les scripts de Junior (formes de pointeur seulement, vues en capture le
++	// 29/11 : mains, flèche de direction « CD », haut-parleur de survol « HP », main + rond de l'imagier « image »,
++	// « C_IMAGON » vert, « C_IMAGOFF » rouge ; « C_OFF2 » et « C_SB » sont vides et n'ont pas besoin d'y être)
++	static const char *const pointers[] = { "*main", "cne", "CAA", "Couvert", "CV", "<CV", "CD", "HP", ">retour", ">droite",
++		"<album", ">album", ">loupe", "<loupe", "C_IMAGON", "C_IMAGOFF", "image", nullptr };
++	for (int i = 0; pointers[i]; i++)
++		if (info->name.equalsIgnoreCase(pointers[i]))
++			return true;
++	return false;
++}
++
+ void Window::renderChannel(Channel *channel, const Common::Rect &rect, Graphics::ManagedSurface *blitTo, bool invert) {
+ 	Score *score = _currentMovie->getScore();
+ 	if (rect.isEmpty())
+@@ -214,7 +251,7 @@ void Window::renderChannel(Channel *channel, const Common::Rect &rect, Graphics:
+ 	for (size_t i = startIdx; i < dirtyChannels.size(); i++) {
+ 		Channel *ch = dirtyChannels[i];
+ 
+-		if (ch->_visible && !ch->_hideFromStage) {
++		if (ch->_visible && !ch->_hideFromStage && !sondeHidePointerSprite(score, ch)) {
+ 			if (ch->hasSubChannels()) {
+ 				Common::Array<Channel> *list = ch->getSubChannels();
+ 				for (auto &k : *list) {
+@@ -254,6 +291,10 @@ bool Window::render(bool forceRedraw, Graphics::ManagedSurface *blitTo) {
  	if (_newMovieFirstDraw) {
  		_newMovieFirstDraw = false;
  		forceRedraw = true;
@@ -12581,7 +14291,7 @@ index 4939cb0234..a1d66d9fa4 100644
  	}
  
  	if (forceRedraw) {
-@@ -276,6 +282,16 @@ bool Window::render(bool forceRedraw, Graphics::ManagedSurface *blitTo) {
+@@ -276,6 +317,16 @@ bool Window::render(bool forceRedraw, Graphics::ManagedSurface *blitTo) {
  		if (!chan->_needsDraw && !forceRedraw)
  			continue;
  		Common::Rect bbox = chan->getBbox();
@@ -12598,7 +14308,7 @@ index 4939cb0234..a1d66d9fa4 100644
  
  		debugC(7, kDebugImages, "Window::render(): drawing channel %d", (int)i);
  
-@@ -440,7 +456,141 @@ void Window::reset() {
+@@ -440,7 +491,141 @@ void Window::reset() {
  	_resetScreen = true;
  }
  
@@ -12740,7 +14450,7 @@ index 4939cb0234..a1d66d9fa4 100644
  	Common::Rect srcRect = channel->getBbox();
  	destRect.clip(srcRect);
  
-@@ -608,7 +758,10 @@ bool Window::loadNextMovie() {
+@@ -608,7 +793,10 @@ bool Window::loadNextMovie() {
  	Common::Path archivePath = Common::Path(_currentPath, g_director->_dirSeparator);
  	archivePath.appendInPlace(Common::lastPathComponent(_nextMovie.movie, g_director->_dirSeparator));
  
@@ -12752,7 +14462,7 @@ index 4939cb0234..a1d66d9fa4 100644
  		debug(0, "Window::loadNextMovie: next movie '%s' is the same as current movie, skipping load", archivePath.toString(Common::Path::kNativeSeparator).c_str());
  		return true;
  	}
-@@ -624,6 +777,13 @@ bool Window::loadNextMovie() {
+@@ -624,6 +812,13 @@ bool Window::loadNextMovie() {
  
  	if (_currentMovie) {
  		debug(0, "@@@@   Unloading movie '%s' in '%s'", utf8ToPrintable(_currentMovie->getMacName()).c_str(), _currentPath.c_str());
@@ -12766,7 +14476,7 @@ index 4939cb0234..a1d66d9fa4 100644
  
  		delete _currentMovie;
  		_currentMovie = nullptr;
-@@ -717,6 +877,15 @@ bool Window::step() {
+@@ -717,6 +912,15 @@ bool Window::step() {
  				debug(0, "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n");
  
  				bool goodMovie = _currentMovie->loadArchive();
@@ -12782,7 +14492,7 @@ index 4939cb0234..a1d66d9fa4 100644
  				// If we've just started, switch to the default palette
  				if (g_director->_firstMovie)
  					g_director->setPalette(_currentMovie->getCast()->_defaultPalette);
-@@ -759,6 +928,8 @@ bool Window::step() {
+@@ -759,6 +963,8 @@ bool Window::step() {
  					// We need to call this before behavior scripts are instantiated
  					// or cast loaded
  					_currentMovie->getScore()->_disableGoPlayUpdateStage = true;
@@ -12940,3 +14650,101 @@ index ffff094b25..cf7cb699bc 100644
  	bool loadFile(const Common::Path &filename) override;
  	bool loadStream(Common::SeekableReadStream *stream) override;
  	void close() override;
+diff --git a/video/video_decoder.cpp b/video/video_decoder.cpp
+index db5bc241a8..4273cd742a 100644
+--- a/video/video_decoder.cpp
++++ b/video/video_decoder.cpp
+@@ -27,6 +27,7 @@
+ #include "common/rational.h"
+ #include "common/file.h"
+ #include "common/system.h"
++#include "common/config-manager.h"
+ 
+ namespace Video {
+ 
+@@ -138,6 +139,7 @@ void VideoDecoder::pauseVideo(bool pause) {
+ 	} else if (_pauseLevel == 0) {
+ 		for (auto &track : _tracks)
+ 			track->pause(false);
++		sondeResetClock();
+ 
+ 		_startTime += (g_system->getMillis() - _pauseStartTime);
+ 	}
+@@ -296,8 +298,31 @@ uint32 VideoDecoder::getTime() const {
+ 			if (track->getTrackType() == Track::kTrackTypeAudio && !track->endOfTrack()) {
+ 				uint32 time = (((const AudioTrack *)track)->getRunningTime() * _playbackRate).toInt();
+ 
+-				if (time != 0)
+-					return time + _lastTimeChange.msecs();
++				if (time != 0) {
++					// Sonde : si le temps de l'audio ne bouge plus depuis plus de 500 ms alors qu'on le lit sans arrêt
++					// (appels espacés de moins de 250 ms : pas une sortie d'arrière-plan), la vidéo continue sur
++					// l'horloge système à partir de ce temps (jusqu'au prochain seek / start / stop / reprise)
++					const uint32 t = time + _lastTimeChange.msecs();
++					const uint32 now = g_system->getMillis();
++					if (_sondeClock)
++						return _sondeClockBase + (_playbackRate * (int)(now - _sondeClockAt)).toInt();
++					const bool watching = _sondeLastCall && now - _sondeLastCall < 250;
++					_sondeLastCall = now;
++					// « avance » = au moins 50 ms de plus que le repère (le temps de l'audio peut osciller de quelques ms
++					// autour d'une valeur quand la piste est affamée : l'interpolation du mixeur repart en arrière à
++					// chaque petit bloc consommé ; vu sur VELO.mov et P1.mov de Révoltozoo, figés à ±1 tick)
++					if (!watching || t > _sondeAudioTime + 50 || t + 1000 < _sondeAudioTime) {
++						_sondeAudioTime = t;
++						_sondeAudioTimeAt = now;
++					} else if (now - _sondeAudioTimeAt > 500 && !endOfVideo() && !(ConfMan.hasKey("sonde_sans_garde_video") && ConfMan.getBool("sonde_sans_garde_video"))) {
++						_sondeClock = true;
++						_sondeClockBase = t;
++						_sondeClockAt = now;
++						warning("sonde : vidéo relancée : temps de la piste audio figé à %u ms depuis %u ms, la vidéo suit l'horloge système",
++							t, now - _sondeAudioTimeAt);
++					}
++					return t;
++				}
+ 			}
+ 		}
+ 	}
+@@ -401,6 +426,7 @@ bool VideoDecoder::seek(const Audio::Timestamp &time) {
+ 			return false;
+ 
+ 	_lastTimeChange = time;
++	sondeResetClock();
+ 
+ 	// Now that we've seek'ed, start all tracks again
+ 	// Also reset our start time
+@@ -455,6 +481,7 @@ void VideoDecoder::stop() {
+ 
+ 	// Stop audio here so we don't have it affect getTime()
+ 	stopAudio();
++	sondeResetClock();
+ 
+ 	// Keep the time marked down in case we start up again
+ 	// We do this before _playbackRate is set so we don't get
+@@ -512,6 +539,7 @@ void VideoDecoder::setRate(const Common::Rational &rate) {
+ 	if (_lastTimeChange != 0)
+ 		_startTime -= (_lastTimeChange.msecs() / _playbackRate).toInt();
+ 
++	sondeResetClock();
+ 	startAudio();
+ }
+ 
+diff --git a/video/video_decoder.h b/video/video_decoder.h
+index da4f89a36e..eef595fee7 100644
+--- a/video/video_decoder.h
++++ b/video/video_decoder.h
+@@ -1041,6 +1041,15 @@ protected:
+ 	Audio::Timestamp _lastTimeChange;
+ 	int32 _startTime;
+ 
++	// Sonde (Director) : horloge de secours quand la piste audio maître ne fait plus avancer le temps alors que la vidéo
++	// est en lecture (mixeur affamé ou arrêté, flux audio coupé) : sans elle, une vidéo attendue reste figée à jamais
++	mutable uint32 _sondeAudioTime = 0;	// dernier temps donné par l'audio
++	mutable uint32 _sondeAudioTimeAt = 0;	// heure système où il a changé
++	mutable uint32 _sondeLastCall = 0;	// dernier appel de getTime() (on ne juge que si l'on regarde en continu)
++	mutable bool _sondeClock = false;	// temps passé sur l'horloge système
++	mutable uint32 _sondeClockBase = 0, _sondeClockAt = 0;
++	void sondeResetClock() const { _sondeClock = false; _sondeAudioTime = 0; _sondeAudioTimeAt = 0; _sondeLastCall = 0; }
++
+ 	VideoTrack *_nextVideoTrack;
+ 
+ 	Image::CodecAccuracy _videoCodecAccuracy;

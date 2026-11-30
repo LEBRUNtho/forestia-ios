@@ -17,7 +17,7 @@ case $JEU in
   forestia) APPNAME=Forestia; DISPLAY="Forestia"; BUNDLE_ID="${BUNDLE_PREFIX}.forestia"; SRC=$WORK/game1
     EXCL=(--exclude '/_*' --exclude '/SETUP.*' --exclude '/DATA1.CAB' --exclude '/DATA.TAG' --exclude '/LAYOUT.BIN' --exclude '/OS.DAT' --exclude '/LANG.DAT'
           --exclude '/*.BMP' --exclude '/*.ICO' --exclude '/AUTORUN.INF' --exclude '/DADDY' --exclude '/LISEZMOI.TXT' --exclude '/FINDER.DAT');;
-  junior) APPNAME=ForestiaJunior; DISPLAY="Forestia Junior"; BUNDLE_ID="${BUNDLE_PREFIX}.forestiajunior"; SRC=$WORK/game2
+  junior) APPNAME=ForestiaJunior; DISPLAY="Forestia Jr"; BUNDLE_ID="${BUNDLE_PREFIX}.forestiajunior"; SRC=$WORK/game2
     EXCL=(--exclude '/DADDY' --exclude '/Quickt302' --exclude '/AUTORUN.INF'
           --exclude '/FJPC/_*' --exclude '/FJPC/[sS][eE][tT][uU][pP].*' --exclude '/FJPC/data1.cab' --exclude '/FJPC/DATA.TAG' --exclude '/FJPC/layout.bin'
           --exclude '/FJPC/os.dat' --exclude '/FJPC/lang.dat' --exclude '/FJPC/QT3Mix.dll' --exclude '/FJPC/LisezMoi.txt' --exclude '/FJPC/Forestia Junior.INI');;

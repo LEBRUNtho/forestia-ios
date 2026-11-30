@@ -6,7 +6,7 @@ Version bêta.
 | | Jeu | App |
 |---|---|---|
 | 1 | Forestia (1998) | Forestia |
-| 2 | Forestia Junior (1999) | Forestia Junior |
+| 2 | Forestia Junior (1999) | Forestia Jr |
 | 3 | Forestia : Révoltozoo (2002) | Révoltozoo |
 
 ## Ce que ça apporte
@@ -15,8 +15,12 @@ Version bêta.
 - Des contrôles pensés pour le doigt : toucher pour cliquer, glisser pour déplacer, et un petit coup de pouce quand
   le doigt tombe juste à côté d'un objet.
 - L'image recadrée sur ce qui compte à chaque écran, agrandie au maximum.
-- Le clavier de l'iPhone qui s'ouvre pour écrire son prénom, et des touches à l'écran (flèches, Espace) pour les
-  jeux qui se jouent au clavier.
+- Le clavier de l'iPhone qui s'ouvre pour écrire son prénom, et pour les jeux qui se jouent au clavier, un pavé
+  directionnel et des boutons à l'écran (on peut en tenir plusieurs à la fois).
+- Les objets que le jeu fait prendre en deux clics peuvent aussi se glisser d'un seul geste, et les toutes petites
+  cibles se touchent plus facilement.
+- Le bouton Imprimer des jeux ouvre la fenêtre d'impression d'iOS, d'où l'on peut aussi enregistrer l'image.
+- Les iPhone pliants sont gérés, plié comme déplié.
 - Une reprise instantanée : en quittant l'app, le jeu reste en pause en arrière-plan (comme un lecteur de musique,
   sans couper la vôtre) au lieu d'être fermé par iOS. Et si iOS la ferme quand même, la partie est sauvegardée et
   l'app repart directement dessus.
@@ -45,8 +49,10 @@ Le préparateur reconnaît le jeu tout seul et accepte une image `.iso`, une ima
 
 ## Bêta : ce qu'il faut savoir
 
-- Les trois jeux ont été parcourus jusqu'à leur fin pendant le portage, sur Mac et au simulateur d'iPhone. Les
-  essais sur de vrais iPhone et iPad commencent : des surprises restent possibles.
+- Les jeux sont rejoués par des parcours automatiques sur Mac et au simulateur d'iPad : Révoltozoo jusqu'à son
+  générique, Forestia Junior activité par activité, Forestia chapitre par chapitre (sauf la sirène, jouée seulement
+  sur son premier niveau). Les essais sur de vrais iPhone et iPad restent peu nombreux : des surprises sont possibles.
+- La sirène de Forestia est un jeu d'action d'époque, laissé tel quel : il reste difficile.
 - Le préparateur a été vérifié sur macOS ; les lanceurs Windows et Linux restent à éprouver.
 - Les musiques de Forestia Junior sont rejouées avec une banque de sons libre (Roland SC-55, celle de ScummVM),
   proche du synthétiseur de QuickTime d'époque. L'outil qui les joue n'existe pas encore pour Python 3.13 et plus,
