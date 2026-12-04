@@ -1,3 +1,41 @@
+diff --git a/audio/audiostream.cpp b/audio/audiostream.cpp
+index d75fb94704..629ad31895 100644
+--- a/audio/audiostream.cpp
++++ b/audio/audiostream.cpp
+@@ -198,7 +198,21 @@ int SubLoopingAudioStream::readBuffer(int16 *buffer, const int numSamples) {
+ 	int framesRead = _parent->readBuffer(buffer, framesLeft);
+ 	_pos = _pos.addFrames(framesRead);
+ 
+-	if (framesRead < framesLeft && _parent->endOfStream()) {
++	if (framesRead < framesLeft && _parent->endOfStream() && _loopStart < _pos && _parent->seek(_loopStart)) {
++		// Sonde (Forestia 1, ambiances de la forêt : FORET1 et les autres boucles de SONFORET) : les données finissent
++		// un peu AVANT la borne de fin de boucle. Le flux s'arrêtait (ou restait « actif » sans plus rien lire, voir
++		// endOfData) : l'ambiance jouait une fois puis se taisait jusqu'au lieu suivant (retour du mainteneur 03/12 : « les
++		// bruits de fond se lisent mais ne bouclent pas »). La fin des données vaut fin de boucle : on repart au début.
++		++_completeIterations;
++		if (_completeIterations == _loops)
++			return framesRead;
++		_pos = _loopStart;
++		if (_parent->endOfStream()) {	// boucle vide : on arrête
++			_loops = _completeIterations;
++			return framesRead;
++		}
++		return framesRead + readBuffer(buffer + framesRead, numSamples - framesRead);
++	} else if (framesRead < framesLeft && _parent->endOfStream()) {
+ 		// TODO: Proper error indication.
+ 		if (!_completeIterations)
+ 			_completeIterations = 1;
+@@ -226,7 +240,9 @@ int SubLoopingAudioStream::readBuffer(int16 *buffer, const int numSamples) {
+ bool SubLoopingAudioStream::endOfData() const {
+ 	// We're out of data if this stream is finished or the parent
+ 	// has run out of data for now.
+-	return (_loops != 0 && _completeIterations == _loops) || _parent->endOfData();
++	// Sonde : un parent arrivé au bout n'est pas « à court de données » pour une boucle : le mixeur ne rappelait plus
++	// readBuffer, qui seul peut revenir au début (flux « actif » et muet pour toujours)
++	return (_loops != 0 && _completeIterations == _loops) || (_parent->endOfData() && !_parent->endOfStream());
+ }
+ 
+ bool SubLoopingAudioStream::endOfStream() const {
 diff --git a/backends/fs/stdiostream.cpp b/backends/fs/stdiostream.cpp
 index 525bd112d2..bcdcdf0e83 100644
 --- a/backends/fs/stdiostream.cpp
@@ -178,10 +216,24 @@ index 459563a8e2..77c4fe6fad 100644
  #if defined(USE_OPENGL_GAME) || defined(USE_OPENGL_SHADERS)
  		&& !_renderer3d
 diff --git a/backends/graphics/windowed.h b/backends/graphics/windowed.h
-index 7a7cddd37f..be33f3a2ef 100644
+index 7a7cddd37f..e537c51c91 100644
 --- a/backends/graphics/windowed.h
 +++ b/backends/graphics/windowed.h
-@@ -381,6 +381,28 @@ protected:
+@@ -375,12 +375,42 @@ protected:
+ 		Common::Rect safeArea(insets.left, insets.top,
+ 				_windowWidth - insets.right,
+ 				_windowHeight - insets.bottom);
++		// Sonde Album (Forestia, écran FERMÉ de l'iPhone Duo : zone sûre 0 à gauche, 84 points à droite pour l'îlot de la
++		// caméra) : l'image était collée au bord opposé à l'îlot (« écran mal centré », retour du mainteneur 03/12). Choix de
++		// le mainteneur (04/12) : même taille, mais CENTRÉE dans l'écran ; l'îlot mord alors un peu sur le bord de l'image.
++		if (insets.left != insets.right) {
++			const int w = safeArea.width();
++			safeArea.left = (_windowWidth - w) / 2;
++			safeArea.right = safeArea.left + w;
++		}
+ 
+ 		// Create a game draw rect using the safe are dimensions
+ 		populateDisplayAreaDrawRect(getDesiredGameAspectRatio(),
  				getWidth() * getGameRenderScale(), getHeight() * getGameRenderScale(),
  				safeArea, _gameDrawRect);
  
@@ -210,7 +262,7 @@ index 7a7cddd37f..be33f3a2ef 100644
  		if (getOverlayHeight()) {
  			const int16 overlayWidth = getOverlayWidth(),
  			            overlayHeight = getOverlayHeight();
-@@ -518,6 +540,28 @@ protected:
+@@ -518,6 +548,28 @@ protected:
  	 */
  	Common::Rect _gameDrawRect;
  
@@ -942,15 +994,16 @@ index da33e2ef0a..0db004e86f 100644
  
  	void handleEvent_mouseLeftButtonDown(Common::Event &event, int x, int y);
 diff --git a/backends/platform/ios7/ios7_osys_sound.cpp b/backends/platform/ios7/ios7_osys_sound.cpp
-index 65008b26f3..876f1db462 100644
+index 65008b26f3..5904a6958e 100644
 --- a/backends/platform/ios7/ios7_osys_sound.cpp
 +++ b/backends/platform/ios7/ios7_osys_sound.cpp
-@@ -24,8 +24,51 @@
+@@ -24,8 +24,52 @@
  
  #include "backends/platform/ios7/ios7_osys_main.h"
  
 +// Sonde Album : nombre d'appels de la file audio (écrit par son fil, lu par le chien de garde sur le fil du jeu)
 +static volatile uint32 s_albumAQCallbacks = 0;
++static bool s_albumQueueValid = false;	// Sonde Album : la file audio existe (créée et pas encore libérée)
 +uint32 iOS7_albumAQCallbackCount() { return s_albumAQCallbacks; }	// Sonde Album (télécommande du simulateur)
 +
 +void OSystem_iOS7::albumAudioWatchdog(uint32 now) {
@@ -997,6 +1050,60 @@ index 65008b26f3..876f1db462 100644
  	if (s_AudioQueue.frameCount > 0 && s_soundCallback != NULL) {
  		outQB->mAudioDataByteSize = 4 * s_AudioQueue.frameCount;
  		s_soundCallback(s_soundParam, (byte *)outQB->mAudioData, outQB->mAudioDataByteSize);
+@@ -53,6 +97,9 @@ void OSystem_iOS7::setupMixer() {
+ 	startSoundsystem();
+ }
+ 
++// Sonde Album : file audio impossible à lancer (interruption iOS en cours, simulateur sans sortie son) : le mixeur
++// reste « prêt », sinon le premier son joué arrête l'app (assert _mixerReady de playStream, vu au simulateur le 02/12) ;
++// le chien de garde l'entraîne en silence et relance la file toutes les 2 s
+ void OSystem_iOS7::startSoundsystem() {
+ 	s_AudioQueue.dataFormat.mSampleRate = AUDIO_SAMPLE_RATE;
+ 	s_AudioQueue.dataFormat.mFormatID = kAudioFormatLinearPCM;
+@@ -64,18 +111,20 @@ void OSystem_iOS7::startSoundsystem() {
+ 	s_AudioQueue.dataFormat.mBitsPerChannel = 16;
+ 	s_AudioQueue.frameCount = WAVE_BUFFER_SIZE;
+ 
++	s_albumQueueValid = false;
+ 	if (AudioQueueNewOutput(&s_AudioQueue.dataFormat, AQBufferCallback, &s_AudioQueue, 0, kCFRunLoopCommonModes, 0, &s_AudioQueue.queue)) {
+ 		printf("Couldn't set the AudioQueue callback!\n");
+-		_mixer->setReady(false);
++		_mixer->setReady(true);	// Sonde Album : voir plus haut, pas d'arrêt de l'app sans file audio
+ 		return;
+ 	}
+ 
++	s_albumQueueValid = true;
+ 	uint32 bufferBytes = s_AudioQueue.frameCount * s_AudioQueue.dataFormat.mBytesPerFrame;
+ 
+ 	for (int i = 0; i < AUDIO_BUFFERS; i++) {
+ 		if (AudioQueueAllocateBuffer(s_AudioQueue.queue, bufferBytes, &s_AudioQueue.buffers[i])) {
+ 			printf("Error allocating AudioQueue buffer!\n");
+-			_mixer->setReady(false);
++			_mixer->setReady(true);	// Sonde Album : voir plus haut, pas d'arrêt de l'app sans file audio
+ 			return;
+ 		}
+ 
+@@ -85,7 +134,7 @@ void OSystem_iOS7::startSoundsystem() {
+ 	AudioQueueSetParameter(s_AudioQueue.queue, kAudioQueueParam_Volume, 1.0);
+ 	if (AudioQueueStart(s_AudioQueue.queue, NULL)) {
+ 		printf("Error starting the AudioQueue!\n");
+-		_mixer->setReady(false);
++		_mixer->setReady(true);	// Sonde Album : voir plus haut, pas d'arrêt de l'app sans file audio
+ 		return;
+ 	}
+ 
+@@ -93,6 +142,11 @@ void OSystem_iOS7::startSoundsystem() {
+ }
+ 
+ void OSystem_iOS7::stopSoundsystem() {
++	if (!s_albumQueueValid) {	// Sonde Album : file jamais créée (rien à arrêter ni à libérer)
++		_mixer->setReady(false);
++		return;
++	}
++	s_albumQueueValid = false;
+ 	AudioQueueStop(s_AudioQueue.queue, true);
+ 
+ 	for (int i = 0; i < AUDIO_BUFFERS; i++) {
 diff --git a/backends/platform/ios7/ios7_osys_video.mm b/backends/platform/ios7/ios7_osys_video.mm
 index b1d5a0dee2..b118f3fc54 100644
 --- a/backends/platform/ios7/ios7_osys_video.mm
@@ -1317,7 +1424,7 @@ index 011c75ae0e..bdf505701b 100644
  #endif
  
 diff --git a/backends/platform/ios7/ios7_video.mm b/backends/platform/ios7/ios7_video.mm
-index a64f0efe65..10b9619f46 100644
+index a64f0efe65..e1fd1d59cf 100644
 --- a/backends/platform/ios7/ios7_video.mm
 +++ b/backends/platform/ios7/ios7_video.mm
 @@ -82,6 +82,178 @@ bool iOS7_fetchEvent(InternalEvent *event) {
@@ -1578,7 +1685,7 @@ index a64f0efe65..10b9619f46 100644
  	[pinchKeyboard release];
  	[swipeRight release];
  	[swipeLeft release];
-@@ -553,6 +776,603 @@ -(void)safeAreaInsetsDidChange {
+@@ -553,6 +776,691 @@ -(void)safeAreaInsetsDidChange {
  	[super safeAreaInsetsDidChange];
  
  	[self adjustViewFrameForSafeArea];
@@ -1645,6 +1752,20 @@ index a64f0efe65..10b9619f46 100644
 +		b.contentVerticalAlignment = UIControlContentVerticalAlignmentFill;
 +		b.accessibilityLabel = names[i];
 +		b.hidden = YES;
++		if ([names[i] isEqualToString:@"k_tab"] || [names[i] isEqualToString:@"k_space"]) {
++			// Forestia, sirène : à quoi sert le bouton, écrit dessus (retour du mainteneur 02/12)
++			UILabel *cap = [[UILabel alloc] init];
++			cap.tag = 9001;
++			cap.text = [names[i] isEqualToString:@"k_tab"] ? @"ACTION" : @"VITE";
++			cap.textAlignment = NSTextAlignmentCenter;
++			cap.textColor = [UIColor whiteColor];
++			cap.adjustsFontSizeToFitWidth = YES;
++			cap.minimumScaleFactor = 0.5;
++			cap.userInteractionEnabled = NO;
++			cap.hidden = YES;
++			[b addSubview:cap];
++			[cap release];
++		}
 +		if ([names[i] isEqualToString:@"k_tab"]) {
 +			// Tab : le jeu n'agit qu'au relâchement ; appui bref envoyé dès que le doigt se pose (pas d'attente du lever)
 +			[b addTarget:self action:@selector(albumToolPressed:) forControlEvents:UIControlEventTouchDown];
@@ -1664,6 +1785,69 @@ index a64f0efe65..10b9619f46 100644
 +	pad.hidden = YES;
 +	[self addSubview:pad];
 +	_albumPad = pad;	// retenu par alloc
++}
++
++// Forestia, sirène : sur la page « clavier » de l'aide du jeu (qui montre un clavier d'ordinateur), panneau qui explique
++// les commandes de l'app, posé sur l'image du clavier (du quart au deux tiers de la hauteur de l'image)
++- (void)albumLayoutTuto:(BOOL)show game:(CGRect)g {
++	UILabel *panel = (UILabel *)[self viewWithTag:9002];
++	if (!show) {
++		panel.hidden = YES;
++		return;
++	}
++	if (!panel) {
++		panel = [[UILabel alloc] init];
++		panel.tag = 9002;
++		panel.numberOfLines = 0;
++		panel.textAlignment = NSTextAlignmentLeft;
++		panel.backgroundColor = [UIColor colorWithRed:0.99 green:0.96 blue:0.95 alpha:1.0];
++		panel.layer.cornerRadius = 10;
++		panel.layer.borderWidth = 2;
++		panel.layer.borderColor = [UIColor colorWithRed:0.85 green:0.45 blue:0.15 alpha:1.0].CGColor;
++		panel.layer.masksToBounds = YES;
++		panel.userInteractionEnabled = NO;	// un toucher dessus va au jeu, comme sur l'image du clavier
++		[self addSubview:panel];
++		[panel release];
++	}
++	// entre le pavé (à gauche) et les boutons (à droite), qui doivent rester visibles pendant l'explication
++	CGFloat x0 = CGRectGetMinX(g) + g.size.width * 0.06, x1 = CGRectGetMaxX(g) - g.size.width * 0.06;
++	if (_albumPad && !_albumPad.hidden)
++		x0 = MAX(x0, CGRectGetMaxX(_albumPad.frame) + 10);
++	for (UIButton *kb in _albumButtons)
++		if (!kb.hidden && [kb viewWithTag:9001] && CGRectGetMinX(kb.frame) > self.bounds.size.width / 2)
++			x1 = MIN(x1, CGRectGetMinX(kb.frame) - 10);
++	const CGRect f = CGRectMake(x0, CGRectGetMinY(g) + g.size.height * 0.19, MAX(120, x1 - x0), g.size.height * 0.67);	// clavier + consigne « place le curseur »
++	NSArray<NSArray<NSString *> *> *lines = @[
++		@[@"Ici, pas de clavier : ", @"trois boutons sur l\u2019\u00e9cran.\n"],
++		@[@"LE ROND \u00e0 gauche : ", @"pose le doigt dessus et glisse-le vers le haut, le bas, la gauche ou la droite pour faire nager la sir\u00e8ne.\n"],
++		@[@"VITE : ", @"la sir\u00e8ne nage plus vite. Le bouton reste allum\u00e9 ; touche-le encore pour ralentir.\n"],
++		@[@"ACTION : ", @"quand la sir\u00e8ne est dessus, prendre une clef, ouvrir le coquillage, mettre en marche un m\u00e9canisme. Avec toutes les pi\u00e8ces, pose la clef sur le socle de la m\u00eame couleur pour ouvrir le coffre.\n"],
++		@[@"", @"Touche l\u2019\u00e9cran pour revenir."]];
++	// taille du texte : la plus grande (22 au plus) qui tient EN ENTIER dans le panneau, par mesure (tous les écrans)
++	UIColor *ink = [UIColor colorWithRed:0.35 green:0.12 blue:0.05 alpha:1.0];
++	UIColor *ink2 = [UIColor colorWithRed:0.80 green:0.33 blue:0.05 alpha:1.0];
++	NSMutableAttributedString *s = nil;
++	for (CGFloat fs = 22; fs >= 7; fs -= 0.5) {
++		NSMutableParagraphStyle *ps = [[[NSMutableParagraphStyle alloc] init] autorelease];
++		ps.firstLineHeadIndent = fs * 0.8;
++		ps.headIndent = fs * 0.8;
++		ps.tailIndent = -fs * 0.8;
++		ps.paragraphSpacing = fs * 0.35;
++		NSDictionary *normal = @{NSFontAttributeName: [UIFont systemFontOfSize:fs weight:UIFontWeightMedium], NSForegroundColorAttributeName: ink, NSParagraphStyleAttributeName: ps};
++		NSDictionary *bold = @{NSFontAttributeName: [UIFont systemFontOfSize:fs weight:UIFontWeightHeavy], NSForegroundColorAttributeName: ink2, NSParagraphStyleAttributeName: ps};
++		s = [[[NSMutableAttributedString alloc] init] autorelease];
++		for (NSArray<NSString *> *l in lines) {
++			[s appendAttributedString:[[[NSAttributedString alloc] initWithString:l[0] attributes:bold] autorelease]];
++			[s appendAttributedString:[[[NSAttributedString alloc] initWithString:l[1] attributes:normal] autorelease]];
++		}
++		const CGRect need = [s boundingRectWithSize:CGSizeMake(f.size.width, CGFLOAT_MAX) options:(NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading) context:nil];
++		if (need.size.height <= f.size.height - fs * 1.2)
++			break;
++	}
++	panel.attributedText = s;
++	panel.frame = f;
++	panel.hidden = NO;
++	[self bringSubviewToFront:panel];
 +}
 +
 +- (void)albumToolPressed:(UIButton *)button {
@@ -2014,9 +2198,19 @@ index a64f0efe65..10b9619f46 100644
 +			b.layer.borderWidth = 3;
 +			b.layer.borderColor = (b.selected ? [UIColor colorWithRed:1.0 green:0.85 blue:0.2 alpha:1.0] : [UIColor colorWithWhite:1.0 alpha:0.8]).CGColor;
 +			b.imageEdgeInsets = UIEdgeInsetsMake(ks * 0.22, ks * 0.22, ks * 0.22, ks * 0.22);
++			UILabel *cap = (UILabel *)[b viewWithTag:9001];
++			if (cap) {
++				cap.hidden = (tab == nil);	// libellés pour la sirène (Révoltozoo : Espace seul, sans libellé)
++				if (tab) {
++					b.imageEdgeInsets = UIEdgeInsetsMake(ks * 0.12, ks * 0.26, ks * 0.40, ks * 0.26);
++					cap.frame = CGRectMake(ks * 0.14, ks * 0.60, ks * 0.72, ks * 0.24);
++					cap.font = [UIFont systemFontOfSize:ks * 0.17 weight:UIFontWeightHeavy];
++				}
++			}
 +			[self bringSubviewToFront:b];
 +			y -= ks * 1.25;
 +		}
++
 +		NSLog(@"Sonde Forestia: pavé %.0f pt en %.0f,%.0f (bande gauche %.0f), touches %.0f pt en x %.0f (bande droite %.0f)",
 +			ps, pc.x, pc.y, leftBand.size.width, ks, kx, rightBand.size.width);
 +	} else if (keys.count) {
@@ -2040,6 +2234,7 @@ index a64f0efe65..10b9619f46 100644
 +			[self bringSubviewToFront:b];
 +		}
 +	}
++	[self albumLayoutTuto:(keys.count && [_albumVisibleTools containsObject:@"@tuto"]) game:g];
 +	void (^stack)(NSArray<UIButton *> *, CGRect) = ^(NSArray<UIButton *> *buttons, CGRect band) {
 +		if (!buttons.count)
 +			return;
@@ -2182,7 +2377,7 @@ index a64f0efe65..10b9619f46 100644
  }
  #endif
  
-@@ -802,6 +1622,15 @@ - (void)keyboardPinch:(UIPinchGestureRecognizer *)recognizer {
+@@ -802,6 +1710,15 @@ - (void)keyboardPinch:(UIPinchGestureRecognizer *)recognizer {
  }
  #endif
  
@@ -2198,7 +2393,7 @@ index a64f0efe65..10b9619f46 100644
  - (void)oneFingerTap:(UITapGestureRecognizer *)recognizer {
  	if (recognizer.state == UIGestureRecognizerStateEnded) {
  		[self addEvent:InternalEvent(kInputTap, kUIViewTapSingle, 1)];
-@@ -892,6 +1721,12 @@ - (void)handleKeyPress:(unichar)c withModifierFlags:(int)f {
+@@ -892,6 +1809,12 @@ - (void)handleKeyPress:(unichar)c withModifierFlags:(int)f {
  }
  
  - (void)handleMainMenuKey {
@@ -2211,7 +2406,7 @@ index a64f0efe65..10b9619f46 100644
  	if ([self isInGame]) {
  		[self addEvent:InternalEvent(kInputMainMenu, 0, 0)];
  	}
-@@ -947,3 +1782,65 @@ - (void) endBackgroundSaveStateTask {
+@@ -947,3 +1870,65 @@ - (void) endBackgroundSaveStateTask {
  }
  
  @end
@@ -2342,6 +2537,39 @@ index ded510cde2..33faaa6b2b 100644
  			// Reset the return to launcher and quit flags in case we want to load another engine
  			g_system->getEventManager()->resetReturnToLauncher();
  			g_system->getEventManager()->resetQuit();
+diff --git a/common/formats/quicktime.cpp b/common/formats/quicktime.cpp
+index 57f860e818..d1ec54df33 100644
+--- a/common/formats/quicktime.cpp
++++ b/common/formats/quicktime.cpp
+@@ -450,7 +450,7 @@ int QuickTimeParser::readTKHD(Atom atom) {
+ 	byte version = _fd->readByte();
+ 
+ 	_fd->readByte(); _fd->readByte();
+-	_fd->readByte(); // flags
++	track->enabled = (_fd->readByte() & 1) != 0; // flags
+ 	//
+ 	//MOV_TRACK_ENABLED 0x0001
+ 	//MOV_TRACK_IN_MOVIE 0x0002
+@@ -1308,6 +1308,7 @@ QuickTimeParser::SampleDesc::~SampleDesc() {
+ QuickTimeParser::Track::Track() {
+ 	chunkCount = 0;
+ 	chunkOffsets = nullptr;
++	enabled = true;
+ 	timeToSampleCount = 0;
+ 	timeToSample = nullptr;
+ 	sampleToChunkCount = 0;
+diff --git a/common/formats/quicktime.h b/common/formats/quicktime.h
+index f5daa2ae27..dcf6bfd5bf 100644
+--- a/common/formats/quicktime.h
++++ b/common/formats/quicktime.h
+@@ -303,6 +303,7 @@ public:
+ 
+ 		uint32 chunkCount;
+ 		uint32 *chunkOffsets;
++		bool enabled;	// tkhd : piste active (drapeau 1) ; une piste inactive n'est pas jouée par QuickTime
+ 		int timeToSampleCount;
+ 		TimeToSampleEntry *timeToSample;
+ 		uint32 sampleToChunkCount;
 diff --git a/common/hashmap.cpp b/common/hashmap.cpp
 index 61bbf7a8cb..a312a4787e 100644
 --- a/common/hashmap.cpp
@@ -2542,7 +2770,7 @@ index 61df2732d4..4b62736c03 100644
  	Common::String getLinkedPath(int castId);
  	Common::String getVideoPath(int castId);
 diff --git a/engines/director/castmember/bitmap.cpp b/engines/director/castmember/bitmap.cpp
-index 6c928ccbd3..c3817890c5 100644
+index 6c928ccbd3..b770b7e888 100644
 --- a/engines/director/castmember/bitmap.cpp
 +++ b/engines/director/castmember/bitmap.cpp
 @@ -41,6 +41,7 @@
@@ -2664,7 +2892,20 @@ index 6c928ccbd3..c3817890c5 100644
  		// Only redither 8-bit images in 8-bit mode if we have the remap palette flag set, or it is external
  		if (targetBpp == 1 && !movie->_remapPalettesWhenNeeded && !_external)
  			break;
-@@ -834,6 +895,42 @@ void BitmapCastMember::load() {
+@@ -579,7 +640,11 @@ void BitmapCastMember::createMatte(const Common::Rect &bbox) {
+ 				}
+ 
+ 				// Skip entirety of image, scan only the corners
+-				if (y > 0 && y < tmp.h - 1 && x == 0)
++				// (only when there is something to skip: with a 1-pixel wide image, x = w - 2 = -1 sent x back to 0
++				// forever, the engine froze while the sound went on. Forestia 1, F_131 « DF5 # » and the other DF
++				// places: sprites 1 x 3 with blend, so a matte is built, retour du mainteneur 02/12 « freeze au bout d'un
++				// chemin, le bruitage continue »)
++				if (y > 0 && y < tmp.h - 1 && x == 0 && tmp.w > 2)
+ 					x = tmp.w - 2;
+ 			}
+ 		}
+@@ -834,6 +899,50 @@ void BitmapCastMember::load() {
  	bool wasChanged = _isChanged;
  	setPicture(*img, true);
  	_isChanged = wasChanged;
@@ -2676,7 +2917,15 @@ index 6c928ccbd3..c3817890c5 100644
 +			// Forestia Révoltozoo : un plan alpha tout à zéro veut dire « opaque » (bulles de J6, fond de piste de J1),
 +			// un vrai plan alpha est respecté même sans le drapeau 0x40 (tours et drapeaux de J2, tampons, assiettes)
 +			Graphics::Surface &srf = _picture->_surface;
-+			if (((BITDDecoder *)img)->_alphaMax == 0) {
++			// Le logo « Quitter » en bas à droite (« hors jeu », bibliothèque C) a un plan alpha qui n'est qu'un rectangle
++			// transparent posé au milieu de l'image (tout le reste opaque) : respecté, il effaçait le corps de la
++			// silhouette d'Alcide (retour du mainteneur 02/12 : « logo planté dans son affichage »). Son image (RVB) est
++			// complète sur fond noir : affiché opaque comme les images sans plan alpha
++			const CastMemberInfo *rzInfo = _cast->getCastMemberInfo(_castId);
++			const bool rzOpaque = rzInfo && rzInfo->name.equalsIgnoreCase("hors jeu");
++			if (rzOpaque)
++				debugC(1, kDebugLoading, "Révoltozoo : %d (hors jeu) : plan alpha ignoré", _castId);
++			if (((BITDDecoder *)img)->_alphaMax == 0 || rzOpaque) {
 +				for (int y = 0; y < srf.h; y++)
 +					for (int x = 0; x < srf.w; x++)
 +						*((uint32 *)srf.getBasePtr(x, y)) |= 0xff;
@@ -2707,7 +2956,7 @@ index 6c928ccbd3..c3817890c5 100644
  
  	if (ConfMan.getBool("dump_scripts")) {
  
-@@ -885,6 +982,7 @@ PictureReference *BitmapCastMember::getPicture() const {
+@@ -885,6 +994,7 @@ PictureReference *BitmapCastMember::getPicture() const {
  void BitmapCastMember::setPicture(PictureReference &picture) {
  	delete _picture;
  	_picture = new Picture(*picture._picture);
@@ -2715,7 +2964,7 @@ index 6c928ccbd3..c3817890c5 100644
  
  	// Force redither
  	if (_ditheredImg) {
-@@ -901,6 +999,7 @@ void BitmapCastMember::setPicture(PictureReference &picture) {
+@@ -901,6 +1011,7 @@ void BitmapCastMember::setPicture(PictureReference &picture) {
  void BitmapCastMember::setPicture(Image::ImageDecoder &image, bool adjustSize) {
  	delete _picture;
  	_picture = new Picture(image);
@@ -2723,7 +2972,7 @@ index 6c928ccbd3..c3817890c5 100644
  	if (adjustSize) {
  		auto surf = image.getSurface();
  		_size = surf->pitch * surf->h + _picture->getPaletteSize();
-@@ -923,6 +1022,20 @@ CollisionTest BitmapCastMember::isWithin(const Common::Rect &bbox, const Common:
+@@ -923,6 +1034,20 @@ CollisionTest BitmapCastMember::isWithin(const Common::Rect &bbox, const Common:
  	if (!bbox.contains(pos))
  		return kCollisionNo;
  
@@ -2744,7 +2993,7 @@ index 6c928ccbd3..c3817890c5 100644
  	if (ink == kInkTypeMatte) {
  		Graphics::Surface *matte = getMatte(bbox);
  		return (matte ? *(byte *)(matte->getBasePtr(pos.x - bbox.left, pos.y - bbox.top)) : true) ? kCollisionYes : kCollisionNo;
-@@ -1097,6 +1210,11 @@ void BitmapCastMember::setField(int field, const Datum &d) {
+@@ -1097,6 +1222,11 @@ void BitmapCastMember::setField(int field, const Datum &d) {
  		}
  		return;
  	case kThePicture:
@@ -2817,10 +3066,10 @@ index 88afbd2d2a..6982799256 100644
  	bool _isChanged;
  	bool _needsReload;
 diff --git a/engines/director/castmember/digitalvideo.cpp b/engines/director/castmember/digitalvideo.cpp
-index a83e675ecf..1fe7fcb8a2 100644
+index a83e675ecf..f05366eec2 100644
 --- a/engines/director/castmember/digitalvideo.cpp
 +++ b/engines/director/castmember/digitalvideo.cpp
-@@ -200,6 +200,13 @@ DigitalVideoCastMember::DigitalVideoCastMember(Cast *cast, uint16 castId, Digita
+@@ -200,6 +200,15 @@ DigitalVideoCastMember::DigitalVideoCastMember(Cast *cast, uint16 castId, Digita
  	_channel = nullptr;
  }
  
@@ -2829,12 +3078,14 @@ index a83e675ecf..1fe7fcb8a2 100644
 +	Video::QuickTimeDecoder *qt = dynamic_cast<Video::QuickTimeDecoder *>(_video);
 +	if (!qt || track < 1 || !qt->setTrackEnabled(track - 1, enabled))
 +		warning("DigitalVideoCastMember::setTrackEnabled(%d, %d): no such sound track", track, enabled);
++	else
++		debugC(1, kDebugLoading, "DigitalVideoCastMember::setTrackEnabled(%d, %d) : %s", track, enabled, _filename.c_str());
 +}
 +
  DigitalVideoCastMember::~DigitalVideoCastMember() {
  	if (_lastFrame) {
  		_lastFrame->free();
-@@ -247,12 +254,31 @@ CastMember *DigitalVideoCastMember::createFromXtra(Cast *cast, uint16 castId, Xt
+@@ -247,12 +256,31 @@ CastMember *DigitalVideoCastMember::createFromXtra(Cast *cast, uint16 castId, Xt
  		dv->_preload = (flags & kQTflag_Preload) != 0;
  		dv->_pausedAtStart = (flags & kQTflag_PAS) != 0;
  		dv->_enableSound = (flags & kQTflag_Sound) != 0;
@@ -2866,7 +3117,22 @@ index a83e675ecf..1fe7fcb8a2 100644
  	if (!path.empty())
  		return loadVideo(path);
  	return false;
-@@ -425,10 +451,14 @@ void DigitalVideoCastMember::startVideo() {
+@@ -344,6 +372,14 @@ bool DigitalVideoCastMember::loadVideo(Common::String path) {
+ 			}
+ 		} else {
+ 			_videoType = kDVQuickTime;
++			// Révoltozoo : une piste son INACTIVE dans le film (tkhd) ne joue pas tant que le script ne l'active pas
++			// (setTrackEnabled). APJ.mov, la présentation des numéros : 9 voix inactives, « jeu + 1 » est activée par
++			// ZOO BehaviorScript 122 ; sans ce respect les 9 voix joueraient ensemble.
++			Video::QuickTimeDecoder *qt = (g_director->getGameId() && !strcmp(g_director->getGameId(), "revoltozoo")) ?
++				dynamic_cast<Video::QuickTimeDecoder *>(_video) : nullptr;
++			for (uint t = 0; qt && t < qt->getMovieTrackCount(); t++)
++				if (!qt->isTrackEnabledInFile(t) && qt->setTrackEnabled(t, false))
++					debugC(1, kDebugLoading, "DigitalVideoCastMember::loadVideo(%s) : piste %d inactive dans le film, muette", path.c_str(), t + 1);
+ 		}
+ 	}
+ 
+@@ -425,10 +461,14 @@ void DigitalVideoCastMember::startVideo() {
  			_channel->_movieRate = 1.0;
  	}
  
@@ -2883,7 +3149,7 @@ index a83e675ecf..1fe7fcb8a2 100644
  
  	debugC(2, kDebugImages, "STARTING VIDEO %s %d/%d", _filename.c_str(), getMovieCurrentTime(), getMovieTotalTime());
  
-@@ -468,6 +498,9 @@ bool DigitalVideoCastMember::endOfVideo() {
+@@ -468,6 +508,9 @@ bool DigitalVideoCastMember::endOfVideo() {
  	// No decoder or channel means nothing is playing; avoid a null deref.
  	if (!_video || !_channel)
  		return false;
@@ -2893,7 +3159,7 @@ index a83e675ecf..1fe7fcb8a2 100644
  	return (_video->endOfVideo() ||
  			(getMovieCurrentTimeMillis() >= (uint)(_channel->_stopTime*1000/getTimeScale())));
  }
-@@ -564,6 +597,7 @@ uint DigitalVideoCastMember::getTimeScale() {
+@@ -564,6 +607,7 @@ uint DigitalVideoCastMember::getTimeScale() {
  uint DigitalVideoCastMember::getMovieCurrentTime() {
  	if (!_video)
  		return 0;
@@ -2901,7 +3167,7 @@ index a83e675ecf..1fe7fcb8a2 100644
  	int ticks = 1 + ((_video->getTime() * getTimeScale() - 1)/1000);
  	int stamp = MIN<int>(ticks, getMovieTotalTime());
  
-@@ -650,7 +684,12 @@ void DigitalVideoCastMember::setMovieTime(int units) {
+@@ -650,7 +694,12 @@ void DigitalVideoCastMember::setMovieTime(int units) {
  	// movieTime and duration are always in scaling units (1/digitalVideoTimeScale)
  
  	Audio::Timestamp dur = _video->getDuration();
@@ -2937,17 +3203,29 @@ index bef8577884..90f4a4698b 100644
  	bool _emptyFile;
  	FrameRateType _frameRateType;
 diff --git a/engines/director/castmember/filmloop.cpp b/engines/director/castmember/filmloop.cpp
-index 3b700f6a6f..a6898a719b 100644
+index 3b700f6a6f..88d9e3f425 100644
 --- a/engines/director/castmember/filmloop.cpp
 +++ b/engines/director/castmember/filmloop.cpp
-@@ -104,11 +104,18 @@ bool FilmLoopCastMember::isModified() {
+@@ -19,6 +19,8 @@
+  *
+  */
+ 
++#define FORBIDDEN_SYMBOL_EXCEPTION_getenv
++
+ #include "common/memstream.h"
+ #include "graphics/surface.h"
+ #include "graphics/macgui/macwidget.h"
+@@ -104,11 +106,21 @@ bool FilmLoopCastMember::isModified() {
  	return false;
  }
  
 +Common::Array<BehaviorElement> FilmLoopCastMember::_pendingBeginSprite;
 +Common::Array<BehaviorElement> FilmLoopCastMember::_pendingEndSprite;
 +
++static void sondeToutesBoucles(Movie *mv);
++
  Common::Array<Channel> *FilmLoopCastMember::getSubChannels(Common::Rect &bbox, uint frame) {
++	sondeToutesBoucles(g_director->getCurrentMovie());
  	Common::Rect widgetRect(bbox.width() ? bbox.width() : _initialRect.width(), bbox.height() ? bbox.height() : _initialRect.height());
  
  	_subchannels.clear();
@@ -2959,7 +3237,7 @@ index 3b700f6a6f..a6898a719b 100644
  	if (!_score || frame >= _score->_scoreCache.size()) {
  		warning("FilmLoopCastMember::getSubChannels(): Film loop frame %d requested, only %d available", frame, _score ? _score->_scoreCache.size() : 0);
  		return &_subchannels;
-@@ -131,6 +138,11 @@ Common::Array<Channel> *FilmLoopCastMember::getSubChannels(Common::Rect &bbox, u
+@@ -131,6 +143,11 @@ Common::Array<Channel> *FilmLoopCastMember::getSubChannels(Common::Rect &bbox, u
  			bbox.width(), bbox.height());
  
  	bool needToScale = (bbox.width() != _initialRect.width() || bbox.height() != _initialRect.height());
@@ -2971,7 +3249,7 @@ index 3b700f6a6f..a6898a719b 100644
  	float scaleX = 1.0f;
  	float scaleY = 1.0f;
  
-@@ -139,6 +151,42 @@ Common::Array<Channel> *FilmLoopCastMember::getSubChannels(Common::Rect &bbox, u
+@@ -139,12 +156,49 @@ Common::Array<Channel> *FilmLoopCastMember::getSubChannels(Common::Rect &bbox, u
  		scaleY = (float)bbox.height() / _initialRect.height();
  	}
  
@@ -3014,7 +3292,14 @@ index 3b700f6a6f..a6898a719b 100644
  	// copy the sprites in order to the list
  	for (auto &iter : spriteIds) {
  		Sprite src = *_score->_scoreCache[frame]->_sprites[iter];
-@@ -161,6 +209,9 @@ Common::Array<Channel> *FilmLoopCastMember::getSubChannels(Common::Rect &bbox, u
+ 		if (src._castId.isNull())
+ 			continue;
+ 
++		const int sondeW = src._width, sondeH = src._height;	// cadre noté dans la boucle (setCast le remplace par la taille de l'image)
+ 		if (src._cast == nullptr && _cast != nullptr)
+ 			src.setCast(src._castId);
+ 
+@@ -161,6 +215,9 @@ Common::Array<Channel> *FilmLoopCastMember::getSubChannels(Common::Rect &bbox, u
  			src._stretch = true;
  
  			debugCN(5, kDebugImages, ", scaled: %d,%d %dx%d", src._startPoint.x, src._startPoint.y, src._width, src._height);
@@ -3024,17 +3309,33 @@ index 3b700f6a6f..a6898a719b 100644
  		} else {
  			src._startPoint.x = (src._startPoint.x - _initialRect.left) + bbox.left;
  			src._startPoint.y = (src._startPoint.y - _initialRect.top) + bbox.top;
-@@ -168,6 +219,9 @@ Common::Array<Channel> *FilmLoopCastMember::getSubChannels(Common::Rect &bbox, u
+@@ -168,6 +225,25 @@ Common::Array<Channel> *FilmLoopCastMember::getSubChannels(Common::Rect &bbox, u
  			debugCN(5, kDebugImages, ", no scaling");
  		}
  
++		// Forestia 1, sirène (boucles « Sbull », « Blend* », « B-out* » de « montage sirène ») : les bulles sont des
++		// sous-sprites de 4 à 12 px qui désignent de grandes images (une image de la sirène, un poisson) : Director les
++		// écrase dans le petit cadre (une tache claire = une bulle). Dessinées à leur taille, elles donnaient une seconde
++		// sirène et un poisson sur fond blanc (captures du mainteneur, 03/12). Petit cadre + grande image : on étire.
++		if (g_director->getGameId() && !strcmp(g_director->getGameId(), "forestia") && src._cast && src._cast->_type == kCastBitmap &&
++				sondeW > 0 && sondeH > 0 && sondeW <= 14 && sondeH <= 14) {
++			Common::Rect mr = src._cast->getInitialRect();
++			if (mr.width() > 2 * sondeW || mr.height() > 2 * sondeH) {
++				src._width = sondeW;
++				src._height = sondeH;
++				src._stretch = true;
++				// (« B-out* » et « Blend* » : l'élément 9 x 10 est en encre copie : un carré blanc ; fond transparent comme les bulles)
++				if (src._ink == kInkTypeCopy)
++					src._ink = kInkTypeBackgndTrans;
++			}
++		}
 +		if (g_director->gameIsForestia())
 +			debugC(2, kDebugImages, "boucle %d image %d : sous-sprite %s %s %dx%d en %d,%d encre %d", _castId, frame, src._castId.asString().c_str(),
 +				src._cast ? castType2str(src._cast->_type) : "AUCUN", src._width, src._height, src._startPoint.x, src._startPoint.y, (int)src._ink);
  		// Film loop frames are constructed as a series of Channels, much like how a normal frame
  		// is rendered by the Score. We don't include a pointer to the current Score here,
  		// that's only for querying the constraint channel which is not used.
-@@ -187,6 +241,8 @@ Common::Array<Channel> *FilmLoopCastMember::getSubChannels(Common::Rect &bbox, u
+@@ -187,6 +263,8 @@ Common::Array<Channel> *FilmLoopCastMember::getSubChannels(Common::Rect &bbox, u
  }
  
  CastMemberID FilmLoopCastMember::getSubChannelSound1(uint frame) {
@@ -3043,7 +3344,7 @@ index 3b700f6a6f..a6898a719b 100644
  	if (!_score || frame >= _score->_scoreCache.size()) {
  		warning("FilmLoopCastMember::getSubChannelSound1(): Film loop frame %d requested, only %d available", frame, _score ? _score->_scoreCache.size() : 0);
  		return CastMemberID();
-@@ -196,6 +252,8 @@ CastMemberID FilmLoopCastMember::getSubChannelSound1(uint frame) {
+@@ -196,6 +274,8 @@ CastMemberID FilmLoopCastMember::getSubChannelSound1(uint frame) {
  }
  
  CastMemberID FilmLoopCastMember::getSubChannelSound2(uint frame) {
@@ -3052,7 +3353,186 @@ index 3b700f6a6f..a6898a719b 100644
  	if (!_score || frame >= _score->_scoreCache.size()) {
  		warning("FilmLoopCastMember::getSubChannelSound2(): Film loop frame %d requested, only %d available", frame, _score ? _score->_scoreCache.size() : 0);
  		return CastMemberID();
-@@ -229,7 +287,8 @@ void FilmLoopCastMember::load() {
+@@ -216,6 +296,178 @@ Common::String FilmLoopCastMember::formatInfo() {
+ 	);
+ }
+ 
++// Forestia 1, chapitre 3 (la sirène, F_132/F_133) : les boucles de « montage sirène » notent leurs images « bibliothèque
++// 0 » (l'ombre : « ombres ») et « bibliothèque 1 » (la sirène : « sirène »), numéros du film où elles ont été montées. Ici
++// la bibliothèque 1 est Internal (des scripts aux mêmes numéros) et les deux bibliothèques ont des images de mêmes tailles
++// sous les mêmes numéros : boucle par boucle on ne peut pas trancher (sirène « fantôme » = l'ombre seule, morceaux
++// d'autres images, retour du mainteneur 02/12). On tranche donc pour TOUTES les boucles de la bibliothèque à la fois : pour
++// chaque numéro noté, la bibliothèque du film qui a le plus d'images de la bonne taille. Seulement pour les bibliothèques
++// de boucles qui ont au moins un sous-sprite à bibliothèque explicite qui n'est pas une image (sinon règles d'avant).
++struct SondeLoopRef {
++	int lib, member, w, h;
++};
++
++static Common::HashMap<Common::String, Common::HashMap<int, int> > *s_sondeLoopLibs = nullptr;
++
++static bool sondeLoopBitmap(Cast *c, int id, int w, int h) {
++	CastMember *m = c ? c->getCastMember(id, true) : nullptr;
++	if (!m || m->_type != kCastBitmap || w <= 0 || h <= 0)
++		return false;
++	Common::Rect r = m->getInitialRect();
++	return ABS(r.width() - w) <= 1 && ABS(r.height() - h) <= 1;
++}
++
++static const Common::HashMap<int, int> &sondeLoopLibMap(Cast *cast, Movie *mv) {
++	if (!s_sondeLoopLibs)
++		s_sondeLoopLibs = new Common::HashMap<Common::String, Common::HashMap<int, int> >();
++	Common::String key = Common::String::format("%s/%d/%s", mv->getMacName().c_str(), cast->_castLibID, cast->getCastName().c_str());
++	if (s_sondeLoopLibs->contains(key))
++		return (*s_sondeLoopLibs)[key];
++	Common::HashMap<int, int> &map = (*s_sondeLoopLibs)[key];
++
++	// tous les sous-sprites de toutes les boucles de cette bibliothèque (une fois chaque couple numéro/taille)
++	Common::Array<SondeLoopRef> refs;
++	for (auto &it : *cast->_loadedCast) {
++		if (!it._value || it._value->_type != kCastFilmLoop)
++			continue;
++		for (auto &ch : it._value->_children) {
++			if (ch.tag != MKTAG('S', 'C', 'V', 'W'))
++				continue;
++			Common::SeekableReadStreamEndian *st = cast->getResource(ch.tag, ch.index);
++			if (!st)
++				break;
++			Score sc(mv, false);
++			sc.loadFrames(*st, cast->_version, false);
++			delete st;
++			for (uint f = 0; f < sc._scoreCache.size(); f++) {
++				Frame *fr = sc._scoreCache[f];
++				for (uint i = 0; fr && i < fr->_sprites.size(); i++) {
++					Sprite *sp = fr->_sprites[i];
++					if (!sp || sp->_castId.member <= 0 || sp->_width <= 0 || sp->_height <= 0)
++						continue;
++					bool seen = false;
++					for (auto &r : refs)
++						if (r.lib == sp->_castId.castLib && r.member == sp->_castId.member && r.w == sp->_width && r.h == sp->_height) {
++							seen = true;
++							break;
++						}
++					if (!seen)
++						refs.push_back({sp->_castId.castLib, sp->_castId.member, sp->_width, sp->_height});
++				}
++			}
++			break;
++		}
++	}
++	// numéros notés ; un numéro explicite est « faux » si la bibliothèque de ce numéro n'a pas la majorité des images
++	Common::Array<int> libs;
++	bool mixed = false;
++	for (auto &r : refs) {
++		bool seen = false;
++		for (auto l : libs)
++			seen |= l == r.lib;
++		if (!seen)
++			libs.push_back(r.lib);
++	}
++	Common::Array<int> todo;
++	for (auto l : libs) {
++		if (l <= 0) {
++			todo.push_back(l);
++			continue;
++		}
++		Cast *c = mv->getCasts()->getValOrDefault(l, nullptr);
++		int good = 0, n = 0;
++		for (auto &r : refs)
++			if (r.lib == l) {
++				n++;
++				CastMember *m = c ? c->getCastMember(r.member, false) : nullptr;
++				good += (m && (m->_type == kCastShape || m->_type == kCastFilmLoop || m->_type == kCastText || m->_type == kCastRichText)) ||
++					sondeLoopBitmap(c, r.member, r.w, r.h) ? 1 : 0;
++			}
++		if (good * 2 < n) {
++			todo.push_back(l);
++			mixed = true;
++		}
++	}
++	// Forestia 1, sirène (F_132/F_133), niveaux 2 et 4 : les boucles de « montage2 » (niveau 2) et « montage3 » (niveau au
++	// canon) notent leurs images « bibliothèque 0 » ; ce sont celles de NIVEAU2 (12 tailles exactes sur 13) et de NIVEAU4
++	// (26 sur 40, aucune autre bibliothèque n'en a). Sous-sprite par sous-sprite, dès que la taille notée diffère de l'image
++	// (images retouchées après le montage), on allait chercher une forme ou une boucle de même numéro ailleurs : couvercle de
++	// la coquille du niveau 2 (0,228 noté 134x119, image A20101 71x58 de NIVEAU2) jamais dessiné ; au niveau 4 la cage
++	// (0,5 → boucle « coffre open » dessinée dans la boucle « CAGE »), le boulet (0,18 → boucle « CAGE »), le coffre fermé
++	// (0,32 → rien) : éléments invisibles (retour du mainteneur 03/12). Pour ces deux films, on tranche donc aussi les numéros
++	// 0 et -1 à la majorité, comme les numéros explicites ci-dessous.
++	const bool sirene = mv->getMacName().hasPrefixIgnoreCase("F_132") || mv->getMacName().hasPrefixIgnoreCase("F_133");
++	if (!mixed && !sirene)
++		return map;
++	for (auto l : todo) {
++		int n = 0, own = 0;
++		for (auto &r : refs)
++			if (r.lib == l) {
++				n++;
++				own += sondeLoopBitmap(cast, r.member, r.w, r.h) ? 1 : 0;
++			}
++		int best = -1, bestScore = own, second = own;
++		for (auto &it : *mv->getCasts()) {
++			if (it._value == cast || !it._value)
++				continue;
++			int sc = 0;
++			for (auto &r : refs)
++				if (r.lib == l)
++					sc += sondeLoopBitmap(it._value, r.member, r.w, r.h) ? 1 : 0;
++			if (sc > bestScore) {
++				second = bestScore;
++				bestScore = sc;
++				best = it._key;
++			} else if (sc > second) {
++				second = sc;
++			}
++		}
++		if (best >= 0 && bestScore > second && bestScore * 2 >= n) {
++			map[l] = best;
++			debug("Forestia : boucles de la bibliothèque %d « %s » (%s) : images notées %d prises dans %d (%d sur %d, suivante %d)",
++				cast->_castLibID, cast->getCastName().c_str(), mv->getMacName().c_str(), l, best, bestScore, n, second);
++		}
++	}
++	return map;
++}
++
++// SONDE (diagnostic, FORESTIA_SONDE_BOUCLES=1) : catalogue des images de toutes les bibliothèques du film et
++// composition brute → finale de toutes les boucles
++static Common::String sondeDesc(Movie *mv, CastMemberID id) {
++	Cast *c = mv ? mv->getCasts()->getValOrDefault(id.castLib, nullptr) : nullptr;
++	CastMember *m = c ? c->getCastMember(id.member, true) : nullptr;
++	if (!m)
++		return "RIEN";
++	Common::Rect r = m->getInitialRect();
++	CastMemberInfo *ci = c->getCastMemberInfo(id.member);
++	return Common::String::format("%s %dx%d «%s»", castType2str(m->_type), r.width(), r.height(), ci ? ci->name.c_str() : "");
++}
++
++static void sondeToutesBoucles(Movie *mv) {
++	static Common::String fait;
++	static const bool actif = getenv("FORESTIA_SONDE_BOUCLES") != nullptr;
++	if (!actif || !mv || fait == mv->getMacName())
++		return;
++	fait = mv->getMacName();
++	for (auto &it : *mv->getCasts()) {
++		Cast *c = it._value;
++		if (!c || !c->_loadedCast)
++			continue;
++		debug("SONDECAT bibliothèque %d «%s» (%s)", it._key, c->getCastName().c_str(), mv->getMacName().c_str());
++		for (auto &m : *c->_loadedCast)
++			if (m._value && (m._value->_type == kCastBitmap || m._value->_type == kCastShape || m._value->_type == kCastFilmLoop))
++				debug("SONDECAT %d,%d %s", it._key, m._key, sondeDesc(mv, CastMemberID(m._key, it._key)).c_str());
++	}
++	for (auto &it : *mv->getCasts()) {
++		Cast *c = it._value;
++		if (!c || !c->_loadedCast)
++			continue;
++		for (auto &m : *c->_loadedCast)
++			if (m._value && m._value->_type == kCastFilmLoop)
++				m._value->load();
++	}
++}
++
+ void FilmLoopCastMember::load() {
+ 	if (_loaded)
+ 		return;
+@@ -229,7 +481,8 @@ void FilmLoopCastMember::load() {
  		filmLoopId = _castId + _cast->_castIDoffset;
  		tag = MKTAG('S', 'C', 'V', 'W');
  		loop = _cast->getResource(tag, filmLoopId);
@@ -3062,13 +3542,19 @@ index 3b700f6a6f..a6898a719b 100644
  		for (auto &it : _children) {
  			if (it.tag == MKTAG('S', 'C', 'V', 'W')) {
  				filmLoopId = it.index;
-@@ -252,8 +311,269 @@ void FilmLoopCastMember::load() {
+@@ -252,8 +505,367 @@ void FilmLoopCastMember::load() {
  	if (loop) {
  		debugC(2, kDebugLoading, "****** FilmLoopCastMember::load(): Loading '%s' id: %d, %d bytes", tag2str(tag), filmLoopId, (int)loop->size());
  		_score = new Score(g_director->getCurrentMovie(), false);
 -		_score->loadFrames(*loop, _cast->_version, true);
 +		_score->loadFrames(*loop, _cast->_version, false);
  		delete loop;
++		// SONDE : numéros notés bruts (avant toute résolution)
++		Common::Array<CastMemberID> sondeBrut;
++		const bool sonde = getenv("FORESTIA_SONDE_BOUCLES") != nullptr;
++		for (uint f = 0; sonde && f < _score->_scoreCache.size(); f++)
++			for (uint i = 0; _score->_scoreCache[f] && i < _score->_scoreCache[f]->_sprites.size(); i++)
++				sondeBrut.push_back(_score->_scoreCache[f]->_sprites[i] ? _score->_scoreCache[f]->_sprites[i]->_castId : CastMemberID());
 +		// D5-D6 : dans une boucle, la bibliothèque -1 veut dire « celle de la boucle » (Forestia : animations des
 +		// bibliothèques externes, sinon vides et des milliers d'avertissements « Unknown castLib -1 »)
 +		// Forestia Junior : la boucle peut aussi prendre ses images dans une AUTRE bibliothèque (fourmi de JO, images dans
@@ -3106,6 +3592,21 @@ index 3b700f6a6f..a6898a719b 100644
 +		// boucle 3 de TEXTES → texte 116 de FTEXTES, 81x45 ; on prenait l'image 116 de TUNNEL, grand rectangle brun
 +		// sur le plan, retour du mainteneur 01/12)
 +		const bool f1 = g_director->getGameId() && !strcmp(g_director->getGameId(), "forestia");
++		if (f1 && mv && _cast->_loadedCast) {
++			const Common::HashMap<int, int> &libMap = sondeLoopLibMap(_cast, mv);
++			for (uint f = 0; !libMap.empty() && f < _score->_scoreCache.size(); f++) {
++				Frame *fr = _score->_scoreCache[f];
++				for (uint i = 0; fr && i < fr->_sprites.size(); i++) {
++					Sprite *sp = fr->_sprites[i];
++					if (!sp || sp->_castId.member <= 0 || !libMap.contains(sp->_castId.castLib))
++						continue;
++					int to = libMap[sp->_castId.castLib];
++					CastMember *m = mv->getCasts()->getValOrDefault(to, nullptr) ? (*mv->getCasts())[to]->getCastMember(sp->_castId.member, false) : nullptr;
++					if (m && m->_type == kCastBitmap)
++						sp->_castId = CastMemberID(sp->_castId.member, to);
++				}
++			}
++		}
 +		auto sameSize = [f1](Cast *c, int id, Common::Point sz) {
 +			CastMember *m = c ? c->getCastMember(id, true) : nullptr;
 +			if (m && f1 && (m->_type == kCastRichText || m->_type == kCastText) && sz.x > 0 && sz.y > 0) {
@@ -3183,12 +3684,53 @@ index 3b700f6a6f..a6898a719b 100644
 +				debugC(3, kDebugLoading, "   image %d :%s", f, l.c_str());
 +			}
 +		}
++		// Révoltozoo : sous-sprites dont l'image est dans la bibliothèque de la boucle malgré une taille notée différente.
++		// (a) Le numéro est noté AILLEURS dans la boucle à la taille exacte de l'image de la bibliothèque de la boucle : c'est
++		//     elle dans toutes les images. INTRO 1747-1757, boucles « C1 », « C2 », « C3 » du cirque (bibliothèque 15) : les
++		//     lumières (fondu par « blend ») sont notées 640x360 une image sur quatre environ ; on allait alors chercher l'image
++		//     640x360 de même numéro ailleurs = un décor de forêt (IMN0001.., bibliothèque 5) : la forêt de nuit apparaissait
++		//     par-dessus le cirque en clignotant (retour du mainteneur 03/12, après la scène du vélo).
++		// (b) La bibliothèque de la boucle a une IMAGE sous ce numéro et aucune autre bibliothèque n'a d'image ni de forme
++		//     de la taille notée : on prenait une FORME quelconque d'ailleurs. Boucle « buissonbouge » (forêt, bibliothèque
++		//     22) : pattes 19 et 22 notées 99x83 et 94x86 devenaient les formes 19 d'Internal et 22 de C.
++		// (une image ou une forme de la taille EXACTE ailleurs garde les règles d'avant : pépites de J2 notées 75x75)
++		const bool rzoo = g_director->getGameId() && !strcmp(g_director->getGameId(), "revoltozoo");
++		Common::HashMap<int, bool> rzOwn;
++		auto rzExactElsewhere = [&](int id, Common::Point sz) {
++			for (auto &it : *mv->getCasts()) {
++				if (!it._value || it._value == _cast)
++					continue;
++				CastMember *m = it._value->getCastMember(id, true);
++				if (!m || (m->_type != kCastBitmap && m->_type != kCastShape))
++					continue;
++				Common::Rect r = m->getInitialRect();
++				if (ABS(r.width() - sz.x) <= 1 && ABS(r.height() - sz.y) <= 1)
++					return true;
++			}
++			return false;
++		};
++		if (rzoo && mv) {
++			for (uint k = 0; k < ids.size(); k++) {
++				CastMember *m = _cast->getCastMember(ids[k], true);
++				if (m && m->_type == kCastBitmap && sizes[k].x > 0 && sizes[k].y > 0) {
++					Common::Rect r = m->getInitialRect();
++					if (ABS(r.width() - sizes[k].x) <= 1 && ABS(r.height() - sizes[k].y) <= 1)
++						rzOwn[ids[k]] = true;
++				}
++			}
++		}
 +		for (uint f = 0; f < _score->_scoreCache.size(); f++) {
 +			Frame *fr = _score->_scoreCache[f];
 +			for (uint i = 0; fr && i < fr->_sprites.size(); i++) {
 +				Sprite *sp = fr->_sprites[i];
 +				if (!unresolved(sp))
 +					continue;
++				if (rzoo && mv && (rzOwn.contains(sp->_castId.member) || (_cast->getCastMember(sp->_castId.member, true) &&
++						_cast->getCastMember(sp->_castId.member, true)->_type == kCastBitmap && sp->_width > 0 && sp->_height > 0 &&
++						!rzExactElsewhere(sp->_castId.member, Common::Point(sp->_width, sp->_height))))) {
++					sp->_castId = CastMemberID(sp->_castId.member, _cast->_castLibID);
++					continue;
++				}
 +				// Forestia 1 : la bibliothèque de la boucle a une IMAGE sous ce numéro : c'est elle (bibliothèque -1 = celle
 +				// de la boucle). Les pots à sons de l'atelier du luthier (F_322, POT 170, 171, 173, 174) ont des images de
 +				// 30x30 dans des sous-sprites de 30x37 : on allait chercher une forme ou une image de même numéro ailleurs
@@ -3255,6 +3797,26 @@ index 3b700f6a6f..a6898a719b 100644
 +								lib = it._key;
 +								break;
 +							}
++						// Forestia 1 : aucune image de la taille notée (coffre du niveau 1 de la sirène, boucles « coffre open /
++						// close / fade » de « montage » : 0,1 à 0,6 notés 151x100, les images sont D1963-D1968 de « décor »,
++						// ~82x71-97) : on prenait la première bibliothèque venue = une image de la sirène (« sirène fantôme en
++						// haut à droite », retour du mainteneur 03/12). On prend l'IMAGE dont la taille est la plus proche.
++						if (f1 && sp->_width > 0 && sp->_height > 0) {
++							double bestD = 1e9;
++							for (auto &it : *mv->getCasts()) {
++								CastMember *m = it._value ? it._value->getCastMember(sp->_castId.member, true) : nullptr;
++								if (!m || m->_type != kCastBitmap)
++									continue;
++								Common::Rect r = m->getInitialRect();
++								if (r.width() <= 0 || r.height() <= 0)
++									continue;
++								double d = fabs(log((double)sp->_width / r.width())) + fabs(log((double)sp->_height / r.height()));
++								if (d < bestD) {
++									bestD = d;
++									lib = it._key;
++								}
++							}
++						}
 +					}
 +				}
 +				// Forestia : une FORME prise dans une autre bibliothèque n'est pas l'image de la boucle. La boucle « mouche salle »
@@ -3329,6 +3891,22 @@ index 3b700f6a6f..a6898a719b 100644
 +					id = CastMemberID(id.member, lib);
 +				}
 +			}
++		}
++		if (sonde) {
++			Movie *mv = g_director->getCurrentMovie();
++			CastMemberInfo *ci = _cast->getCastMemberInfo(_castId);
++			debug("SONDEBOUCLE %d,%d «%s» (%s) %dx%d, %d images", _cast->_castLibID, _castId, ci ? ci->name.c_str() : "",
++				mv ? mv->getMacName().c_str() : "", _initialRect.width(), _initialRect.height(), _score->_scoreCache.size());
++			uint k = 0;
++			for (uint f = 0; f < _score->_scoreCache.size(); f++)
++				for (uint i = 0; _score->_scoreCache[f] && i < _score->_scoreCache[f]->_sprites.size(); i++, k++) {
++					Sprite *sp = _score->_scoreCache[f]->_sprites[i];
++					if (!sp || (sp->_castId.member == 0 && sondeBrut[k].member == 0))
++						continue;
++					debug("SONDEBOUCLE   im %d [%d] noté %s %dx%d @%d,%d e%d b%d → %s %s", f, i, sondeBrut[k].asString().c_str(),
++						sp->_width, sp->_height, sp->_startPoint.x, sp->_startPoint.y, (int)sp->_ink, sp->_blendAmount,
++						sp->_castId.asString().c_str(), sondeDesc(mv, sp->_castId).c_str());
++				}
 +		}
  	} else {
  		warning("FilmLoopCastMember::load(): Film loop not found");
@@ -4290,7 +4868,7 @@ index 265a6930cd..8195b0c77d 100644
  	WINDEMO1("barbpauper", "Demo", "PPDemo.exe", "dde8ac96c47b16cb802a38feb1f1df19", 2519617, 900),
  
 diff --git a/engines/director/director.cpp b/engines/director/director.cpp
-index 7857289f15..4da4a4e86e 100644
+index 7857289f15..6077b00b56 100644
 --- a/engines/director/director.cpp
 +++ b/engines/director/director.cpp
 @@ -19,15 +19,25 @@
@@ -4358,7 +4936,7 @@ index 7857289f15..4da4a4e86e 100644
  	delete _lingo;
  	delete _lingoProfiler;
  
-@@ -263,7 +291,1518 @@ void renderPendingWindow() { }
+@@ -263,7 +291,1549 @@ void renderPendingWindow() { }
  }
  #endif
  
@@ -4764,6 +5342,13 @@ index 7857289f15..4da4a4e86e 100644
 +	Common::String tools;
 +	if (!strcmp(getGameId(), "forestia") && (name.hasPrefix("F_132") || name.hasPrefix("F_133")))
 +		tools = "k_left,k_up,k_down,k_right,k_space,k_tab";
++	// page « clavier » de l'aide de la sirène (F_132, étiquette EX2, images 488-491) : l'app explique ses boutons à la
++	// place du clavier (« pas certain d'à quoi servaient les boutons », retour du mainteneur 02/12)
++	if (!tools.empty() && !strcmp(getGameId(), "forestia") && name.hasPrefix("F_132") && movie->getScore() &&
++			movie->getScore()->getCurrentFrameNum() >= 488 && movie->getScore()->getCurrentFrameNum() <= 491)
++		tools += ",@tuto";
++	if (!tools.empty())
++		;
 +	else if (!strcmp(getGameId(), "revoltozoo") && name.hasPrefix("J1."))
 +		tools = "k_up,k_down,k_space";
 +	else if (!strcmp(getGameId(), "revoltozoo") && name.hasPrefix("J2."))
@@ -4833,13 +5418,35 @@ index 7857289f15..4da4a4e86e 100644
 +	// il repart du contenu au changement de film
 +	// (le cadre retenu n'est repris que s'il a été retenu DANS ce film : sinon celui d'un écran plein, menu ou nom,
 +	// restait collé à tout le film suivant, retour iPhone du 11/10)
++	// Forestia 1 : trois cadrages seulement (retour du mainteneur 03/12 : « pas mal de resize d'écran selon le remplissage »).
++	// Le jeu a une mise en page fixe : image 93-547 x 61-419 et boutons de côté 7-632 (balade), ou image 93-547 x 30-451
++	// (mini-jeux) ; sinon la scène entière. Le cadre ne suit plus chaque sprite qui paraît (boutons après l'intro...).
++	if (!strcmp(getGameId(), "forestia")) {
++		const Common::Rect b1(3, 57, 636, 425), b2(3, 26, 636, 455);
++		if (b1.contains(content))
++			content = b1;
++		else if (b2.contains(content))
++			content = b2;
++		else
++			content = stage;
++		content.clip(stage);
++	}
++	// Révoltozoo : scène 640 x 480 pleine (image 60-420, « ? » en haut à gauche, logo de sortie en bas à droite) : cadre
++	// FIXE = toute la scène, centrée (retours du mainteneur 03/12 : image qui ne remplit pas, bande en bas, recadrages)
++	if (!strcmp(getGameId(), "revoltozoo"))
++		content = stage;
++	// cadre retenu par film (les trois jeux) : en revenant dans un film déjà vu, on reprend tout de suite son cadre final
++	static Common::HashMap<Common::String, Common::Rect> seen;
 +	static Common::String layoutMovie, cropMovie;
-+	if (movie->getMacName() == layoutMovie && !_sondeFoCrop.isEmpty() && cropMovie == layoutMovie)
++	if (movie->getMacName() == layoutMovie && !_sondeFoCrop.isEmpty() && cropMovie == layoutMovie) {
 +		content.extend(_sondeFoCrop);
-+	else if (movie->getMacName() != layoutMovie) {
++		seen[layoutMovie] = content;
++	} else if (movie->getMacName() != layoutMovie) {
 +		layoutMovie = movie->getMacName();
 +		_sondeFoSince = g_system->getMillis();
 +	}
++	if (seen.contains(movie->getMacName()))
++		content.extend(seen[movie->getMacName()]);
 +	const uint32 now = g_system->getMillis();
 +	if (content != _sondeFoPending) {
 +		_sondeFoPending = content;
@@ -5788,6 +6395,8 @@ index 7857289f15..4da4a4e86e 100644
 +					SoundChannel *ch = sm->getChannel(c);
 +					if (!ch)
 +						continue;
++					debug("sonde : sndpos %d ecoule=%u ms finDonnees=%d finFlux=%d", c, (uint)g_system->getMixer()->getSoundElapsedTime(ch->handle),
++						ch->loopPtr ? (int)dynamic_cast<Audio::AudioStream *>(ch->loopPtr)->endOfData() : -1, ch->loopPtr ? (int)dynamic_cast<Audio::AudioStream *>(ch->loopPtr)->endOfStream() : -1);
 +					debug("sonde : snd %d actif=%d tours=%d son=%d:%d,%d marionnette=%d:%d,%d volume=%d", c,
 +						(int)g_system->getMixer()->isSoundHandleActive(ch->handle), ch->loopPtr ? (int)ch->loopPtr->getCompleteIterations() : -1,
 +						ch->lastPlayedSound.type, ch->lastPlayedSound.u.cast.castLib, ch->lastPlayedSound.u.cast.member,
@@ -5877,7 +6486,7 @@ index 7857289f15..4da4a4e86e 100644
  	debug("Starting v%d Director game", getVersion());
  
  	// We want to avoid GUI errors for buildbot, because they hang it
-@@ -391,6 +1930,12 @@ Common::Error DirectorEngine::run() {
+@@ -391,6 +1961,12 @@ Common::Error DirectorEngine::run() {
  		DT::renderPendingWindow();
  
  		draw();
@@ -5890,7 +6499,7 @@ index 7857289f15..4da4a4e86e 100644
  		while (!_windowsToForget.empty()) {
  			Window *window = _windowsToForget.back();
  			_windowsToForget.pop_back();
-@@ -451,8 +1996,15 @@ Common::String DirectorEngine::getEXEName() const {
+@@ -451,8 +2027,15 @@ Common::String DirectorEngine::getEXEName() const {
  void DirectorEngine::parseOptions() {
  	_options.startMovie.startFrame = -1;
  
@@ -5908,7 +6517,7 @@ index 7857289f15..4da4a4e86e 100644
  	Common::StringTokenizer tok(ConfMan.get("start_movie"), ",");
  
 diff --git a/engines/director/director.h b/engines/director/director.h
-index 82b393d4d0..dbf4e4f6ba 100644
+index 82b393d4d0..f41b8fa5e5 100644
 --- a/engines/director/director.h
 +++ b/engines/director/director.h
 @@ -157,6 +157,16 @@ const int SCALE_THRESHOLD = 0x100;
@@ -5991,15 +6600,16 @@ index 82b393d4d0..dbf4e4f6ba 100644
  	int _keyCode;
  	byte _keyFlags;
  
-@@ -378,6 +435,7 @@ struct DirectorPlotData {
+@@ -378,6 +435,8 @@ struct DirectorPlotData {
  	uint32 backColor;
  	uint32 foreColor;
  	bool applyColor = false;
 +	bool srcAlpha = false;	// source surface carries per-pixel alpha (D8)
++	int sondeScripts = -1;	// Révoltozoo : comportements + instances de script de la piste dessinée (-1 : inconnu)
  
  	// graphics.cpp
  	void setApplyColor();
-@@ -396,7 +454,7 @@ struct DirectorPlotData {
+@@ -396,7 +455,7 @@ struct DirectorPlotData {
  	                                                srf(old.srf), dst(old.dst),
  	                                                destRect(old.destRect), srcPoint(old.srcPoint),
  	                                                colorWhite(old.colorWhite), colorBlack(old.colorBlack),
@@ -6553,7 +7163,7 @@ index d9261b8ee0..7e4824b46f 100644
  	_mainChannels.transDuration = CLIP<uint16>(_mainChannels.transDuration, 0, 32000);  // restrict to 32 secs
  }
 diff --git a/engines/director/graphics.cpp b/engines/director/graphics.cpp
-index 178f0467c8..83ca6e5524 100644
+index 178f0467c8..c354b11fc8 100644
 --- a/engines/director/graphics.cpp
 +++ b/engines/director/graphics.cpp
 @@ -357,7 +357,9 @@ void InkPrimitives<T>::drawPoint(int x, int y, uint32 src, void *data) {
@@ -6584,7 +7194,7 @@ index 178f0467c8..83ca6e5524 100644
  			}
  		}
  		break;
-@@ -643,6 +651,21 @@ void DirectorPlotData::inkBlitShape(Common::Rect &srcRect) {
+@@ -643,6 +651,30 @@ void DirectorPlotData::inkBlitShape(Common::Rect &srcRect) {
  	if (!ms)
  		return;
  
@@ -6593,8 +7203,17 @@ index 178f0467c8..83ca6e5524 100644
 +	// ... sauf les caches noirs pleins posés hors du cadre de la scène (93,61 → 547,419) : ils masquent ce qui déborde
 +	// (la cascade, CSCD : le jet d'eau qui défile dépassait au-dessus et en dessous du cadre, retour du mainteneur 01/12)
 +	if (ink == kInkTypeBackgndTrans && g_director->gameIsForestia()) {
-+		bool mask = ms->foreColor == 255 && (ms->spriteType == kRectangleSprite) &&
-+			(srcRect.bottom <= 61 || srcRect.top >= 419 || srcRect.right <= 93 || srcRect.left >= 547);
++		// (Forestia 1 seulement : Junior et Révoltozoo ont une scène de 640 x 480, leurs zones de bord resteraient noires)
++		bool mask = g_director->getGameId() && !strcmp(g_director->getGameId(), "forestia") && ms->foreColor == 255 && (ms->spriteType == kRectangleSprite) &&
++			(srcRect.bottom <= 66 || srcRect.top >= 414 || srcRect.right <= 98 || srcRect.left >= 542);	// marge de 5 px : le cache du haut de CSCD finit en 62
++		// Révoltozoo (scène 640 x 480, image entre y = 60 et 420) : même cascade (INTRO, CSCD 1 et CSCD #), même défaut
++		// (retour du mainteneur 02/12 : « même glitch qu'à la cascade »). Ses caches sont des rectangles PLEINS sans aucun
++		// script, posés entièrement dans la bande noire du haut ou du bas ; ses zones cliquables sont des rectangles
++		// « contour » (épaisseur 0) avec comportements, dans l'image ou sur ses bords gauche/droit : jamais dessinées.
++		// (relevé de toutes les vues d'INTRO et du ZOO : seuls les caches de la cascade remplissent ces conditions)
++		if (!mask && g_director->getGameId() && !strcmp(g_director->getGameId(), "revoltozoo") && ms->spriteType == kRectangleSprite &&
++				sondeScripts == 0 && (srcRect.bottom <= 66 || srcRect.top >= 414))
++			mask = true;
 +		if (!mask)
 +			return;
 +	}
@@ -6606,7 +7225,7 @@ index 178f0467c8..83ca6e5524 100644
  	// Preprocess shape colours
  	switch (ink) {
  	case kInkTypeNotTrans:
-@@ -756,7 +779,7 @@ void DirectorPlotData::inkBlitSurface(Common::Rect &srcRect, const Graphics::Sur
+@@ -756,7 +788,7 @@ void DirectorPlotData::inkBlitSurface(Common::Rect &srcRect, const Graphics::Sur
  
  	// FAST PATH: if we're not doing any per-pixel ops,
  	// use the stock blitter. Your CPU will thank you.
@@ -6615,7 +7234,7 @@ index 178f0467c8..83ca6e5524 100644
  		Common::Rect offsetRect(
  			Common::Point(abs(srcRect.left - destRect.left), abs(srcRect.top - destRect.top)),
  			destRect.width(),
-@@ -803,7 +826,38 @@ void DirectorPlotData::inkBlitSurface(Common::Rect &srcRect, const Graphics::Sur
+@@ -803,7 +835,38 @@ void DirectorPlotData::inkBlitSurface(Common::Rect &srcRect, const Graphics::Sur
  			if (srfMask && (srcPoint.x >= srfMask->w))
  				continue;
  
@@ -13284,7 +13903,7 @@ index 3a9c0d538d..701728ed18 100644
  				}
  				for (byte j = 0; j < count; j++) {
 diff --git a/engines/director/score.cpp b/engines/director/score.cpp
-index f804086350..b6742ac5d8 100644
+index f804086350..798f67cb98 100644
 --- a/engines/director/score.cpp
 +++ b/engines/director/score.cpp
 @@ -41,6 +41,8 @@
@@ -13296,15 +13915,17 @@ index f804086350..b6742ac5d8 100644
  #include "director/movie.h"
  #include "director/sound.h"
  #include "director/channel.h"
-@@ -48,6 +50,7 @@
+@@ -48,7 +50,9 @@
  #include "director/window.h"
  #include "director/castmember/castmember.h"
  #include "director/castmember/filmloop.h"
 +#include "director/lingo/lingo-code.h"
  #include "director/castmember/movie.h"
++#include "director/castmember/sound.h"
  #include "director/castmember/transition.h"
  #include "director/debugger/debugtools.h"
-@@ -188,10 +191,37 @@ uint16 Score::getLabel(Common::String &label) {
+ 
+@@ -188,10 +192,37 @@ uint16 Score::getLabel(Common::String &label) {
  			return i->number;
  		}
  	}
@@ -13342,7 +13963,7 @@ index f804086350..b6742ac5d8 100644
  Common::String *Score::getLabelList() {
  	Common::String *res = new Common::String;
  
-@@ -294,6 +324,19 @@ int Score::getPreviousLabelNumber(int referenceFrame) {
+@@ -294,6 +325,19 @@ int Score::getPreviousLabelNumber(int referenceFrame) {
  	return 0;
  }
  
@@ -13362,7 +13983,7 @@ index f804086350..b6742ac5d8 100644
  void Score::startPlay() {
  	_playState = kPlayStarted;
  	_nextFrameTime = 0;
-@@ -317,7 +360,10 @@ void Score::startPlay() {
+@@ -317,7 +361,10 @@ void Score::startPlay() {
  	updateSprites(kRenderForceUpdate, true);
  
  	// Stage has been set up, run the StartMovie script
@@ -13374,7 +13995,7 @@ index f804086350..b6742ac5d8 100644
  		_movie->processEvent(kEventStartMovie);
  }
  
-@@ -328,6 +374,11 @@ void Score::step() {
+@@ -328,6 +375,11 @@ void Score::step() {
  	if (_playState == kPlayStopped)
  		return;
  	bool hasJump = (_nextFrame != 0) || !_window->_nextMovie.movie.empty();
@@ -13386,7 +14007,7 @@ index f804086350..b6742ac5d8 100644
  
  	if (_haveInteractivity && !hasJump) {
  		if (!_movie->_inputEventQueue.empty() && !_window->frozenLingoStateCount()) {
-@@ -355,6 +406,39 @@ void Score::step() {
+@@ -355,6 +407,39 @@ void Score::step() {
  
  	update();
  
@@ -13426,7 +14047,7 @@ index f804086350..b6742ac5d8 100644
  	if (debugChannelSet(-1, kDebugFewFramesOnly) || debugChannelSet(-1, kDebugScreenshot)) {
  		warning("Score::startLoop(): ran frame %0d", _vm->_framesRan);
  		_vm->_framesRan++;
-@@ -404,12 +488,22 @@ bool Score::isWaitingForNextFrame() {
+@@ -404,12 +489,22 @@ bool Score::isWaitingForNextFrame() {
  	bool goingTo = _nextFrame && _nextFrame != _curFrameNumber;
  
  	if (_waitForChannel) {
@@ -13451,7 +14072,7 @@ index f804086350..b6742ac5d8 100644
  			keepWaiting = true;
  		} else {
  			_waitForChannel = 0;
-@@ -425,7 +519,32 @@ bool Score::isWaitingForNextFrame() {
+@@ -425,7 +520,32 @@ bool Score::isWaitingForNextFrame() {
  		}
  	} else if (_waitForVideoChannel) {
  		Channel *movieChannel = _channels[_waitForVideoChannel];
@@ -13485,7 +14106,7 @@ index f804086350..b6742ac5d8 100644
  			keepWaiting = true;
  		} else {
  			_waitForVideoChannel = 0;
-@@ -508,14 +627,119 @@ void Score::updateCurrentFrame() {
+@@ -508,14 +628,119 @@ void Score::updateCurrentFrame() {
  
  		// Load the current sprite information into the _currentFrame data store.
  		// This copies in the frame data and updates _curFrameNumber.
@@ -13605,7 +14226,7 @@ index f804086350..b6742ac5d8 100644
  	} else if (!_window->_playbackPaused) {
  		// Loading the same frame; e.g. "go to frame".
  		// This is mostly a no-op, however any sprite changes for
-@@ -585,6 +809,14 @@ void Score::updateNextFrameTime() {
+@@ -585,6 +810,14 @@ void Score::updateNextFrameTime() {
  		} else { // D6+
  			int16 tempoCuePoint = _currentFrame->_mainChannels.tempoCuePoint;
  
@@ -13620,7 +14241,7 @@ index f804086350..b6742ac5d8 100644
  			if (tempo == 255) {
  				// Wait for sound channel 1
  				_waitForChannel = 1;
-@@ -626,6 +858,51 @@ void Score::updateNextFrameTime() {
+@@ -626,6 +859,51 @@ void Score::updateNextFrameTime() {
  	}
  	_lastTempo = tempo;
  
@@ -13672,7 +14293,7 @@ index f804086350..b6742ac5d8 100644
  	if (debugChannelSet(-1, kDebugSlow))
  		_nextFrameTime += 1000;
  }
-@@ -671,7 +948,10 @@ void Score::update() {
+@@ -671,7 +949,10 @@ void Score::update() {
  		// exitFrame is not called in this case.
  		if (_haveInteractivity && !_window->_skipFrameAdvance && !_exitFrameCalled) {
  			// Exit the current frame. This can include scopeless ScoreScripts.
@@ -13684,7 +14305,23 @@ index f804086350..b6742ac5d8 100644
  			_exitFrameCalled = true;
  			_skipIdle = false;
  		}
-@@ -777,6 +1057,10 @@ void Score::update() {
+@@ -703,10 +984,15 @@ void Score::update() {
+ 
+ 	CastMemberID oldSound1 = _currentFrame->_mainChannels.sound1;
+ 	CastMemberID oldSound2 = _currentFrame->_mainChannels.sound2;
++	uint16 oldFrameNum = _curFrameNumber;
+ 
+ 	// change current frame and load frame data, if required
+ 	updateCurrentFrame();
+ 
++	// Forestia 1 : saut de la tête de lecture (gogo vers un autre lieu, retour d'une animation), ni image suivante
++	// ni boucle sur place (go to the frame)
++	_forestiaSaut = _curFrameNumber != oldFrameNum && _curFrameNumber != oldFrameNum + 1;
++
+ 	// set the delay time/condition until the next frame
+ 	updateNextFrameTime();
+ 
+@@ -777,6 +1063,10 @@ void Score::update() {
  
  			_disableGoPlayUpdateStage = prevDis;
  		}
@@ -13695,7 +14332,7 @@ index f804086350..b6742ac5d8 100644
  	}
  
  	bool sound1Changed = true;
-@@ -826,7 +1110,9 @@ void Score::update() {
+@@ -826,7 +1116,9 @@ void Score::update() {
  	count = _window->frozenLingoStateCount();
  	if (!_window->_playbackPaused) {
  		_exitFrameCalled = false;
@@ -13706,7 +14343,7 @@ index f804086350..b6742ac5d8 100644
  			_movie->processEvent(kEventEnterFrame);
  		}
  	}
-@@ -1039,9 +1325,18 @@ void Score::updateSprites(RenderMode mode, bool withClean) {
+@@ -1039,9 +1331,18 @@ void Score::updateSprites(RenderMode mode, bool withClean) {
  	}
  }
  
@@ -13725,7 +14362,7 @@ index f804086350..b6742ac5d8 100644
  
  	// Skip this if we don't have a palette instruction
  	CastMemberID currentPalette = _currentFrame->_mainChannels.palette.paletteId;
-@@ -1159,6 +1454,12 @@ bool Score::renderPrePaletteCycle(RenderMode mode) {
+@@ -1159,6 +1460,12 @@ bool Score::renderPrePaletteCycle(RenderMode mode) {
  void Score::setLastPalette() {
  	if (_puppetPalette)
  		return;
@@ -13738,7 +14375,7 @@ index f804086350..b6742ac5d8 100644
  
  	bool isCachedPalette = false;
  	CastMemberID currentPalette = _currentFrame->_mainChannels.palette.paletteId;
-@@ -1207,6 +1508,8 @@ bool Score::isPaletteColorCycling() {
+@@ -1207,6 +1514,8 @@ bool Score::isPaletteColorCycling() {
  void Score::renderPaletteCycle(RenderMode mode) {
  	if (_puppetPalette)
  		return;
@@ -13747,7 +14384,7 @@ index f804086350..b6742ac5d8 100644
  
  	// If the palette is defined in the frame and doesn't match
  	// the current one, set it
-@@ -1668,7 +1971,8 @@ uint16 Score::getSpriteIDOfActiveWidget() {
+@@ -1668,7 +1977,8 @@ uint16 Score::getSpriteIDOfActiveWidget() {
  }
  
  uint16 Score::getSpriteIDFromPos(Common::Point pos) {
@@ -13757,7 +14394,7 @@ index f804086350..b6742ac5d8 100644
  		CollisionTest test = _channels[i]->isMouseIn(pos);
  		if (test == kCollisionYes)
  			return i;
-@@ -1679,20 +1983,166 @@ uint16 Score::getSpriteIDFromPos(Common::Point pos) {
+@@ -1679,20 +1989,166 @@ uint16 Score::getSpriteIDFromPos(Common::Point pos) {
  	return 0;
  }
  
@@ -13928,7 +14565,7 @@ index f804086350..b6742ac5d8 100644
  		CollisionTest test = _channels[i]->isMouseIn(pos);
  		if (test == kCollisionYes && _channels[i]->_sprite->isActive())
  			return i;
-@@ -1722,6 +2172,7 @@ uint16 Score::getRollOverSpriteIDFromPos(Common::Point pos) {
+@@ -1722,6 +2178,7 @@ uint16 Score::getRollOverSpriteIDFromPos(Common::Point pos) {
  Common::Array<Channel *> Score::getSpriteIntersections(const Common::Rect &r) {
  	Common::Array<Channel *> intersections;
  	Common::Array<Channel *> appendix;
@@ -13936,7 +14573,7 @@ index f804086350..b6742ac5d8 100644
  
  	for (uint i = 0; i < _channels.size(); i++) {
  		if (!_channels[i]->isEmpty() && !r.findIntersectingRect(_channels[i]->getBbox()).isEmpty()) {
-@@ -1731,9 +2182,19 @@ Common::Array<Channel *> Score::getSpriteIntersections(const Common::Rect &r) {
+@@ -1731,9 +2188,19 @@ Common::Array<Channel *> Score::getSpriteIntersections(const Common::Rect &r) {
  				appendix.push_back(_channels[i]);
  			} else {
  				intersections.push_back(_channels[i]);
@@ -13956,7 +14593,7 @@ index f804086350..b6742ac5d8 100644
  	for (auto &ch : appendix) {
  		intersections.push_back(ch);
  	}
-@@ -1741,6 +2202,31 @@ Common::Array<Channel *> Score::getSpriteIntersections(const Common::Rect &r) {
+@@ -1741,6 +2208,31 @@ Common::Array<Channel *> Score::getSpriteIntersections(const Common::Rect &r) {
  	return intersections;
  }
  
@@ -13988,7 +14625,7 @@ index f804086350..b6742ac5d8 100644
  uint16 Score::getSpriteIdByMemberId(CastMemberID id) {
  	for (uint i = 0; i < _channels.size(); i++)
  		if (_channels[i]->_sprite->_castId == id)
-@@ -1868,6 +2354,22 @@ void Score::playSoundChannel(bool puppetOnly, bool sound1Changed, bool sound2Cha
+@@ -1868,6 +2360,43 @@ void Score::playSoundChannel(bool puppetOnly, bool sound1Changed, bool sound2Cha
  			sound1.asString().c_str(), sound->isChannelPuppet(1), _currentFrame->_mainChannels.soundType1, sound->getChannelVolume(1),
  			sound2.asString().c_str(), sound->isChannelPuppet(2), _currentFrame->_mainChannels.soundType2, sound->getChannelVolume(2));
  
@@ -14006,12 +14643,33 @@ index f804086350..b6742ac5d8 100644
 +				sound->playCastMember(want, c);
 +			}
 +		}
++		// Forestia 1 : une ambiance EN BOUCLE de la partition (forêt 4,15 / nuit 4,16 sur le canal 1, eau 4,20 / 4,6 sur
++		// le canal 2) arrêtée par un script (« sound stop », S("stop"), puppetSound 0, fin d'un fichier joué sur ce
++		// canal) ne revenait plus tant que le membre du canal son ne changeait pas : or toute la balade porte le même
++		// membre d'un lieu à l'autre. On la relance au prochain saut de la tête de lecture (changement de lieu, retour
++		// d'une animation, boucle d'attente faite de « go ») ; pas tant que la tête avance image par image ou boucle sur
++		// la même image : un script qui coupe l'ambiance là où il est reste obéi jusqu'au prochain saut.
++		if (_forestiaSaut) {
++			for (int c = 1; c <= 2; c++) {
++				SoundChannel *sc = sound->getChannel(c);
++				CastMemberID want = c == 1 ? sound1 : sound2;
++				if (!sc || sound->isChannelPuppet(c) || want.isNull() || want.member <= 0 ||
++						g_system->getMixer()->isSoundHandleActive(sc->handle))
++					continue;
++				CastMember *cm = _movie->getCastMember(want);
++				if (!cm || cm->_type != kCastSound || !static_cast<SoundCastMember *>(cm)->_looping)
++					continue;
++				debugC(1, kDebugSound, "Forestia : ambiance %s du canal %d muette après un saut, relancée", want.asString().c_str(), c);
++				sound->stopSound(c);	// oublie le dernier son joué : playCastMember ne le prend plus pour « déjà en cours »
++				sound->playCastMember(want, c);
++			}
++		}
 +	}
 +
  	if (sound->isChannelPuppet(1)) {
  		sound->playPuppetSound(1);
  	} else if (!puppetOnly && sound1Changed) {
-@@ -1987,6 +2489,10 @@ void Score::loadFrames(Common::SeekableReadStreamEndian &stream, uint16 version,
+@@ -1987,6 +2516,10 @@ void Score::loadFrames(Common::SeekableReadStreamEndian &stream, uint16 version,
  				_numChannelsDisplayed = 120;    // D6
  
  			_framesStream->readUint16(); // Skip
@@ -14023,7 +14681,7 @@ index f804086350..b6742ac5d8 100644
  
  		_firstFramePosition = _framesStream->pos();
 diff --git a/engines/director/score.h b/engines/director/score.h
-index 413ac7efb8..448cb1fc36 100644
+index 413ac7efb8..ac03488d5a 100644
 --- a/engines/director/score.h
 +++ b/engines/director/score.h
 @@ -85,6 +85,7 @@ public:
@@ -14082,6 +14740,14 @@ index 413ac7efb8..448cb1fc36 100644
  	bool _stopPlayCalled;
  	Cursor _defaultCursor;
  	CursorRef _currentCursor;
+@@ -259,6 +267,7 @@ private:
+ 
+ 	int _previousBuildBotBuild = -1;
+ 	bool _firstRun = true;
++	bool _forestiaSaut = false;	// Forestia 1 : la tête de lecture vient de sauter (go, gogo), pas d'avancer d'une image
+ };
+ 
+ } // End of namespace Director
 diff --git a/engines/director/sound.cpp b/engines/director/sound.cpp
 index 4767258418..8e390a08ce 100644
 --- a/engines/director/sound.cpp
@@ -14768,7 +15434,7 @@ index 661346710d..6386ddc124 100644
  Common::Path findAudioPath(const Common::String &path, bool currentFolder = true, bool searchPaths = true);
  
 diff --git a/engines/director/window.cpp b/engines/director/window.cpp
-index 4939cb0234..e9c55d7818 100644
+index 4939cb0234..ef8d0dbd36 100644
 --- a/engines/director/window.cpp
 +++ b/engines/director/window.cpp
 @@ -19,10 +19,13 @@
@@ -15012,7 +15678,16 @@ index 4939cb0234..e9c55d7818 100644
  	Common::Rect srcRect = channel->getBbox();
  	destRect.clip(srcRect);
  
-@@ -608,7 +793,10 @@ bool Window::loadNextMovie() {
+@@ -461,6 +646,8 @@ void Window::inkBlitFrom(Channel *channel, Common::Rect destRect, Graphics::Mana
+ 	}
+ 
+ 	if (pd.ms) {
++		// Révoltozoo : un cache de la cascade se reconnaît à l'absence de tout script (graphics.cpp, inkBlitShape)
++		pd.sondeScripts = channel->_sprite->_behaviors.size() + channel->_scriptInstanceList.size();
+ 		pd.inkBlitShape(srcRect);
+ 	} else if (pd.srf) {
+ 		pd.inkBlitSurface(srcRect, channel->getMask());
+@@ -608,7 +795,10 @@ bool Window::loadNextMovie() {
  	Common::Path archivePath = Common::Path(_currentPath, g_director->_dirSeparator);
  	archivePath.appendInPlace(Common::lastPathComponent(_nextMovie.movie, g_director->_dirSeparator));
  
@@ -15024,7 +15699,7 @@ index 4939cb0234..e9c55d7818 100644
  		debug(0, "Window::loadNextMovie: next movie '%s' is the same as current movie, skipping load", archivePath.toString(Common::Path::kNativeSeparator).c_str());
  		return true;
  	}
-@@ -624,6 +812,13 @@ bool Window::loadNextMovie() {
+@@ -624,6 +814,13 @@ bool Window::loadNextMovie() {
  
  	if (_currentMovie) {
  		debug(0, "@@@@   Unloading movie '%s' in '%s'", utf8ToPrintable(_currentMovie->getMacName()).c_str(), _currentPath.c_str());
@@ -15038,7 +15713,7 @@ index 4939cb0234..e9c55d7818 100644
  
  		delete _currentMovie;
  		_currentMovie = nullptr;
-@@ -717,6 +912,15 @@ bool Window::step() {
+@@ -717,6 +914,15 @@ bool Window::step() {
  				debug(0, "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n");
  
  				bool goodMovie = _currentMovie->loadArchive();
@@ -15054,7 +15729,7 @@ index 4939cb0234..e9c55d7818 100644
  				// If we've just started, switch to the default palette
  				if (g_director->_firstMovie)
  					g_director->setPalette(_currentMovie->getCast()->_defaultPalette);
-@@ -759,6 +963,8 @@ bool Window::step() {
+@@ -759,6 +965,8 @@ bool Window::step() {
  					// We need to call this before behavior scripts are instantiated
  					// or cast loaded
  					_currentMovie->getScore()->_disableGoPlayUpdateStage = true;
@@ -15199,15 +15874,18 @@ index b8fdbae57c..93f379c317 100644
  
  uint32 QuickTimeDecoder::VideoTrackHandler::findKeyFrame(uint32 frame) const {
 diff --git a/video/qt_decoder.h b/video/qt_decoder.h
-index ffff094b25..cf7cb699bc 100644
+index ffff094b25..faddd3c542 100644
 --- a/video/qt_decoder.h
 +++ b/video/qt_decoder.h
-@@ -68,6 +68,9 @@ public:
+@@ -68,6 +68,12 @@ public:
  	QuickTimeDecoder();
  	virtual ~QuickTimeDecoder();
  
 +	/** Mute or unmute a sound track by its 0-based index in the movie (Director setTrackEnabled) */
 +	bool setTrackEnabled(uint movieTrack, bool enabled);
++	/** Number of tracks in the movie, and their "enabled" flag as stored in the file (tkhd) */
++	uint getMovieTrackCount() const { return Common::QuickTimeParser::_tracks.size(); }
++	bool isTrackEnabledInFile(uint movieTrack) const { return movieTrack < Common::QuickTimeParser::_tracks.size() && Common::QuickTimeParser::_tracks[movieTrack]->enabled; }
 +
  	bool loadFile(const Common::Path &filename) override;
  	bool loadStream(Common::SeekableReadStream *stream) override;

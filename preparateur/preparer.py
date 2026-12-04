@@ -231,24 +231,79 @@ def junior_musique(chemin, temp):
     os.replace(mov, chemin)
     return True
 
+def rz_pistes(chemin):
+    """Pistes image et son d'un film, dans l'ordre du fichier, pistes externes comprises : [(rang, type, codec)]."""
+    r = subprocess.run([ffmpeg(), '-nostdin', '-hide_banner', '-enable_drefs', '1', '-i', chemin],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors='replace')
+    return [(int(n), t, c) for n, t, c in re.findall(r'Stream #0:(\d+)[^\n]*?: (Video|Audio): (\w+)', r.stderr)]
+
+def rz_externe(chemin):
+    """Vrai si une piste du film est rangée dans un autre fichier (les voix des dialogues, dans MOV/VF)."""
+    r = subprocess.run([ffmpeg(), '-nostdin', '-hide_banner', '-v', 'verbose', '-i', chemin],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors='replace')
+    return 'Skipped opening external track' in r.stderr
+
+def mov_pistes(d):
+    """Dans un film QuickTime : [position de l'en-tête de piste (tkhd), type de piste], dans l'ordre du fichier."""
+    out = []
+    def dans_piste(o, e, tk):
+        while o + 8 <= e:
+            s, t = struct.unpack('>I4s', d[o:o + 8])
+            if s < 8: break
+            if t == b'tkhd': tk[0] = o + 8
+            if t == b'hdlr' and tk[1] is None and d[o + 16:o + 20] in (b'vide', b'soun', b'text', b'tmcd', b'sbtl'):
+                tk[1] = d[o + 16:o + 20]
+            if t in (b'mdia', b'minf', b'edts'): dans_piste(o + 8, o + s, tk)
+            o += s
+    def atomes(o, e):
+        while o + 8 <= e:
+            s, t = struct.unpack('>I4s', d[o:o + 8]); h = 8
+            if s == 1: s = struct.unpack('>Q', d[o + 8:o + 16])[0]; h = 16
+            if s < 8 or o + s > e: break
+            if t == b'trak':
+                tk = [None, None]; dans_piste(o + h, o + s, tk); out.append(tk)
+            elif t == b'moov':
+                atomes(o + h, o + s)
+            o += s
+    atomes(0, len(d))
+    return [t for t in out if t[0] is not None and t[1] in (b'vide', b'soun')]
+
+def rz_pistes_actives(origine, sortie):
+    """Recopie l'état « piste active » du film d'origine (ffmpeg active d'office la première piste de chaque type)."""
+    a = open(origine, 'rb').read(); b = bytearray(open(sortie, 'rb').read())
+    to, tc = mov_pistes(a), mov_pistes(b)
+    if [t[1] for t in to] != [t[1] for t in tc]: return
+    change = False
+    for (po, _), (pc, _) in zip(to, tc):
+        if (b[pc + 3] & 1) != (a[po + 3] & 1):
+            b[pc + 3] = (b[pc + 3] & 0xFE) | (a[po + 3] & 1); change = True
+    if change: open(sortie, 'wb').write(bytes(b))
+
 def rz_media(chemin, temp):
-    """Révoltozoo : vidéo Sorenson 3 -> Sorenson 1, son MP3/QDesign -> ADPCM, sons .mp3 seuls -> WAV ADPCM."""
-    info = flux(chemin)
+    """Révoltozoo : vidéo Sorenson 3 -> Sorenson 1, son MP3/QDesign -> ADPCM, sons .mp3 seuls -> WAV ADPCM.
+    Toutes les pistes sont gardées dans leur ordre (le jeu choisit la voix par son rang : la présentation des numéros
+    a neuf voix, toutes inactives au départ), les voix rangées dans un autre fichier sont incorporées, et la luminance
+    garde sa plage (le décodeur Sorenson 1 de ScummVM la lit en plage pleine : sinon image délavée)."""
     if chemin.lower().endswith('.mp3'):
+        info = flux(chemin)
         if 'Video' in info or open(chemin, 'rb').read(4) == b'RIFF': return False
         sortie = os.path.join(temp, 's.wav')
         ff(['-i', chemin, '-c:a', 'adpcm_ima_wav', '-f', 'wav', sortie])
         os.replace(sortie, chemin)
         return True
-    svq3 = 'Video: svq3' in info
-    son = re.search(r'Audio: (mp3|qdm2|qdmc)', info) is not None
-    if not (svq3 or son): return False
-    v = (['-vf', 'scale=in_range=full:out_range=limited', '-c:v', 'svq1', '-qscale:v', '3', '-pix_fmt', 'yuv410p']
+    pistes = rz_pistes(chemin)
+    svq3 = any(t == 'Video' and c == 'svq3' for _, t, c in pistes)
+    son = any(t == 'Audio' and c in ('mp3', 'qdm2', 'qdmc') for _, t, c in pistes)
+    if not (svq3 or son or rz_externe(chemin)): return False
+    v = (['-vf', 'setparams=range=tv,format=yuv410p', '-c:v', 'svq1', '-qscale:v', '2']
          if svq3 else ['-c:v', 'copy']) + ['-fps_mode', 'passthrough']
     a = ['-c:a', 'adpcm_ima_qt'] if son else ['-c:a', 'copy']
+    cartes = [x for n, _, _ in pistes for x in ('-map', '0:%d' % n)]
     sortie = os.path.join(temp, 'v.mov')
-    ff(['-i', chemin, '-map', '0:v?', '-map', '0:a?'] + v + a + ['-f', 'mov', sortie])
-    os.replace(sortie, chemin)
+    ff(['-enable_drefs', '1', '-i', chemin] + cartes + v + a + ['-f', 'mov', sortie])
+    rz_pistes_actives(chemin, sortie)
+    # posé à côté : un autre film peut encore lire une de ses pistes dans celui-ci ; tout est remplacé à la fin du lot
+    os.replace(sortie, chemin + '.converti')
     return True
 
 def convertir_tout(jeu, jeu_dir, temp):
@@ -259,10 +314,13 @@ def convertir_tout(jeu, jeu_dir, temp):
                  '    supprimez le dossier « .venv » à côté du lanceur et relancez-le)')
         cibles = [(f, (junior_video, junior_musique)) for f in fichiers if f.lower().endswith('.mov')]
     elif jeu == 'revoltozoo':
-        cibles = [(f, (rz_media,)) for f in fichiers if f.lower().endswith(('.mov', '.mp3'))]
+        # les films d'abord : certains lisent leur voix dans un .mp3 voisin, qui doit encore être d'origine
+        cibles = [(f, (rz_media,)) for f in fichiers if f.lower().endswith('.mov')]
+        suite = [(f, (rz_media,)) for f in fichiers if f.lower().endswith('.mp3')]
     else:
         return
-    dire('== Conversion des sons et des vidéos (%d fichiers à examiner, quelques minutes)' % len(cibles))
+    dire('== Conversion des sons et des vidéos (%d fichiers à examiner, quelques minutes)'
+         % (len(cibles) + (len(suite) if jeu == 'revoltozoo' else 0)))
     from concurrent.futures import ThreadPoolExecutor
     def un(k_f):
         k, (f, etapes) = k_f
@@ -275,14 +333,17 @@ def convertir_tout(jeu, jeu_dir, temp):
             return 'La conversion de %s a échoué (%s).' % (os.path.basename(f), err)
         finally:
             shutil.rmtree(t, ignore_errors=True)
-    faits = 0
+    faits = 0; total = len(cibles) + (len(suite) if jeu == 'revoltozoo' else 0); vus = 0
     # une conversion par cœur du processeur (chaque ffmpeg est un programme à part)
-    with ThreadPoolExecutor(max_workers=max(1, min(8, os.cpu_count() or 1))) as ex:
-        for k, r in enumerate(ex.map(un, enumerate(cibles)), 1):
-            if isinstance(r, str): sys.exit('!! ' + r)
-            faits += bool(r)
-            if k % 25 == 0 or k == len(cibles):
-                dire('   %d / %d examinés, %d convertis' % (k, len(cibles), faits))
+    for lot in ([cibles, suite] if jeu == 'revoltozoo' else [cibles]):
+        with ThreadPoolExecutor(max_workers=max(1, min(8, os.cpu_count() or 1))) as ex:
+            for r in ex.map(un, enumerate(lot, vus)):
+                if isinstance(r, str): sys.exit('!! ' + r)
+                faits += bool(r); vus += 1
+                if vus % 25 == 0 or vus == total:
+                    dire('   %d / %d examinés, %d convertis' % (vus, total, faits))
+        for f, _ in lot:
+            if os.path.exists(f + '.converti'): os.replace(f + '.converti', f)
 
 # ---------------------------------------------------------------- fabrication de l'IPA
 

@@ -96,8 +96,8 @@ done
 mkdir -p $APP/game
 rsync -a "${EXCL[@]}" $SRC/ $APP/game/
 cp $PROJ/tools/scummvm-ios.ini $APP/scummvm.ini
-# Révoltozoo (Director 8.5) : couleurs vraies, comme les jeux 4 et 5 d'Ernest
-[ $JEU = revoltozoo ] && echo "true_color=true" >> $APP/scummvm.ini
+# Révoltozoo (Director 8.5) : couleurs vraies ; agrandissement lissé seul (sans doublage des pixels avant)
+[ $JEU = revoltozoo ] && printf "true_color=true\nscale_factor=1\n" >> $APP/scummvm.ini
 if [[ $MODE = sim* ]]; then
   sed -i '' 's/^\[scummvm\]$/[scummvm]\
 album_remote=true\
