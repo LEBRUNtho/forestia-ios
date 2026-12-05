@@ -2770,7 +2770,7 @@ index 61df2732d4..4b62736c03 100644
  	Common::String getLinkedPath(int castId);
  	Common::String getVideoPath(int castId);
 diff --git a/engines/director/castmember/bitmap.cpp b/engines/director/castmember/bitmap.cpp
-index 6c928ccbd3..b770b7e888 100644
+index 6c928ccbd3..3a806f60f1 100644
 --- a/engines/director/castmember/bitmap.cpp
 +++ b/engines/director/castmember/bitmap.cpp
 @@ -41,6 +41,7 @@
@@ -2905,7 +2905,7 @@ index 6c928ccbd3..b770b7e888 100644
  					x = tmp.w - 2;
  			}
  		}
-@@ -834,6 +899,50 @@ void BitmapCastMember::load() {
+@@ -834,6 +899,51 @@ void BitmapCastMember::load() {
  	bool wasChanged = _isChanged;
  	setPicture(*img, true);
  	_isChanged = wasChanged;
@@ -2922,7 +2922,8 @@ index 6c928ccbd3..b770b7e888 100644
 +			// silhouette d'Alcide (retour du mainteneur 02/12 : « logo planté dans son affichage »). Son image (RVB) est
 +			// complète sur fond noir : affiché opaque comme les images sans plan alpha
 +			const CastMemberInfo *rzInfo = _cast->getCastMemberInfo(_castId);
-+			const bool rzOpaque = rzInfo && rzInfo->name.equalsIgnoreCase("hors jeu");
++			// (dans les numéros, la même image s'appelle « QUIT jeux », même bibliothèque C, 52 x 56 : retour du 04/12)
++			const bool rzOpaque = rzInfo && (rzInfo->name.equalsIgnoreCase("hors jeu") || rzInfo->name.equalsIgnoreCase("QUIT jeux"));
 +			if (rzOpaque)
 +				debugC(1, kDebugLoading, "Révoltozoo : %d (hors jeu) : plan alpha ignoré", _castId);
 +			if (((BITDDecoder *)img)->_alphaMax == 0 || rzOpaque) {
@@ -2956,7 +2957,7 @@ index 6c928ccbd3..b770b7e888 100644
  
  	if (ConfMan.getBool("dump_scripts")) {
  
-@@ -885,6 +994,7 @@ PictureReference *BitmapCastMember::getPicture() const {
+@@ -885,6 +995,7 @@ PictureReference *BitmapCastMember::getPicture() const {
  void BitmapCastMember::setPicture(PictureReference &picture) {
  	delete _picture;
  	_picture = new Picture(*picture._picture);
@@ -2964,7 +2965,7 @@ index 6c928ccbd3..b770b7e888 100644
  
  	// Force redither
  	if (_ditheredImg) {
-@@ -901,6 +1011,7 @@ void BitmapCastMember::setPicture(PictureReference &picture) {
+@@ -901,6 +1012,7 @@ void BitmapCastMember::setPicture(PictureReference &picture) {
  void BitmapCastMember::setPicture(Image::ImageDecoder &image, bool adjustSize) {
  	delete _picture;
  	_picture = new Picture(image);
@@ -2972,7 +2973,7 @@ index 6c928ccbd3..b770b7e888 100644
  	if (adjustSize) {
  		auto surf = image.getSurface();
  		_size = surf->pitch * surf->h + _picture->getPaletteSize();
-@@ -923,6 +1034,20 @@ CollisionTest BitmapCastMember::isWithin(const Common::Rect &bbox, const Common:
+@@ -923,6 +1035,20 @@ CollisionTest BitmapCastMember::isWithin(const Common::Rect &bbox, const Common:
  	if (!bbox.contains(pos))
  		return kCollisionNo;
  
@@ -2993,7 +2994,7 @@ index 6c928ccbd3..b770b7e888 100644
  	if (ink == kInkTypeMatte) {
  		Graphics::Surface *matte = getMatte(bbox);
  		return (matte ? *(byte *)(matte->getBasePtr(pos.x - bbox.left, pos.y - bbox.top)) : true) ? kCollisionYes : kCollisionNo;
-@@ -1097,6 +1222,11 @@ void BitmapCastMember::setField(int field, const Datum &d) {
+@@ -1097,6 +1223,11 @@ void BitmapCastMember::setField(int field, const Datum &d) {
  		}
  		return;
  	case kThePicture:
@@ -4868,7 +4869,7 @@ index 265a6930cd..8195b0c77d 100644
  	WINDEMO1("barbpauper", "Demo", "PPDemo.exe", "dde8ac96c47b16cb802a38feb1f1df19", 2519617, 900),
  
 diff --git a/engines/director/director.cpp b/engines/director/director.cpp
-index 7857289f15..6077b00b56 100644
+index 7857289f15..e815d66e78 100644
 --- a/engines/director/director.cpp
 +++ b/engines/director/director.cpp
 @@ -19,15 +19,25 @@
@@ -4897,10 +4898,11 @@ index 7857289f15..6077b00b56 100644
  
  #include "director/director.h"
  #include "director/debugger.h"
-@@ -36,6 +46,12 @@
+@@ -36,6 +46,13 @@
  #include "director/movie.h"
  #include "director/picture.h"
  #include "director/score.h"
++#include "director/frame.h"
 +#include "director/channel.h"
 +#include "director/sprite.h"
 +#include "director/castmember/castmember.h"
@@ -4910,7 +4912,7 @@ index 7857289f15..6077b00b56 100644
  #include "director/sound.h"
  #include "director/window.h"
  #include "director/lingo/lingo-profiler.h"
-@@ -51,6 +67,9 @@
+@@ -51,6 +68,9 @@
  
  namespace Director {
  
@@ -4920,7 +4922,7 @@ index 7857289f15..6077b00b56 100644
  DirectorEngine *g_director;
  
  DirectorEngine::DirectorEngine(OSystem *syst, const DirectorGameDescription *gameDesc) : Engine(syst), _gameDescription(gameDesc) {
-@@ -162,6 +181,15 @@ DirectorEngine::DirectorEngine(OSystem *syst, const DirectorGameDescription *gam
+@@ -162,6 +182,15 @@ DirectorEngine::DirectorEngine(OSystem *syst, const DirectorGameDescription *gam
  }
  
  DirectorEngine::~DirectorEngine() {
@@ -4936,7 +4938,7 @@ index 7857289f15..6077b00b56 100644
  	delete _lingo;
  	delete _lingoProfiler;
  
-@@ -263,7 +291,1549 @@ void renderPendingWindow() { }
+@@ -263,7 +292,1570 @@ void renderPendingWindow() { }
  }
  #endif
  
@@ -5505,6 +5507,20 @@ index 7857289f15..6077b00b56 100644
 +// Forestia 1, retours du mainteneur sur iPhone (01/12/2026), appelé à chaque tour du moteur
 +void DirectorEngine::sondeForestiaTick(Movie *m, const Common::String &mname, uint32 now) {
 +	Score *sc = m->getScore();
++	// Arrivée dans un nouveau lieu (Gpos) ou un nouveau film : l'heure sert à la garde des touchers d'events.cpp
++	{
++		static Common::String lastPos, lastMovie;
++		Datum gp = g_lingo->_globalvars.getValOrDefault("Gpos");
++		Common::String pos = gp.type == STRING ? gp.asString() : Common::String();
++		if (pos != lastPos || mname != lastMovie) {
++			// journal des déplacements (scummvm.log de l'app) : pour prendre sur le fait un pas en trop
++			warning("nav : %s %s -> %s %s (image %d), %u ms après le dernier appui, %u ms après le lieu d'avant", lastMovie.c_str(), lastPos.c_str(),
++				mname.c_str(), pos.c_str(), sc->getCurrentFrameNum(), _sondeNavAppuiA ? now - _sondeNavAppuiA : 0, _sondeLieuChangeA ? now - _sondeLieuChangeA : 0);
++			lastPos = pos;
++			lastMovie = mname;
++			_sondeLieuChangeA = now;
++		}
++	}
 +	if (_sondeFrameTrace) {
 +		static int lastF = -1;
 +		int f = sc->getCurrentFrameNum();
@@ -6388,6 +6404,13 @@ index 7857289f15..6077b00b56 100644
 +				// Sonde : trace de chaque changement d'image (heure, image, temps écoulé de la voix du canal 4)
 +				_sondeFrameTrace = x != 0;
 +				debug("sonde : ftrace %d", x);
++			} else if (l == "fps") {
++				// Sonde : images exécutées depuis le lancement et heure (deux relevés = cadence réelle du jeu)
++				Score *fs = getCurrentMovie() ? getCurrentMovie()->getScore() : nullptr;
++				debug("sonde : fps images=%u ms=%u tempo=%d", _sondeFramesRun, g_system->getMillis(), fs ? (int)fs->_currentFrameRate : -1);
++				if (fs && fs->_currentFrame)
++					debug("sonde : fpsimage %d tempo=%d repere=%d retenu=%d", fs->getCurrentFrameNum(), (int)fs->_currentFrame->_mainChannels.tempo,
++						(int)fs->_currentFrame->_mainChannels.tempoCuePoint, (int)fs->_currentFrame->_mainChannels.scoreCachedTempo);
 +			} else if (l == "snd") {
 +				// Sonde : état réel des canaux son (actif dans le mixeur, tours de boucle, son joué, marionnette, volume)
 +				DirectorSound *sm = getCurrentWindow() ? getCurrentWindow()->getSoundManager() : nullptr;
@@ -6486,7 +6509,7 @@ index 7857289f15..6077b00b56 100644
  	debug("Starting v%d Director game", getVersion());
  
  	// We want to avoid GUI errors for buildbot, because they hang it
-@@ -391,6 +1961,12 @@ Common::Error DirectorEngine::run() {
+@@ -391,6 +1983,12 @@ Common::Error DirectorEngine::run() {
  		DT::renderPendingWindow();
  
  		draw();
@@ -6499,7 +6522,7 @@ index 7857289f15..6077b00b56 100644
  		while (!_windowsToForget.empty()) {
  			Window *window = _windowsToForget.back();
  			_windowsToForget.pop_back();
-@@ -451,8 +2027,15 @@ Common::String DirectorEngine::getEXEName() const {
+@@ -451,8 +2049,15 @@ Common::String DirectorEngine::getEXEName() const {
  void DirectorEngine::parseOptions() {
  	_options.startMovie.startFrame = -1;
  
@@ -6517,10 +6540,10 @@ index 7857289f15..6077b00b56 100644
  	Common::StringTokenizer tok(ConfMan.get("start_movie"), ",");
  
 diff --git a/engines/director/director.h b/engines/director/director.h
-index 82b393d4d0..f41b8fa5e5 100644
+index 82b393d4d0..1d4a2e9778 100644
 --- a/engines/director/director.h
 +++ b/engines/director/director.h
-@@ -157,6 +157,16 @@ const int SCALE_THRESHOLD = 0x100;
+@@ -157,6 +157,19 @@ const int SCALE_THRESHOLD = 0x100;
  
  class DirectorEngine : public ::Engine {
  public:
@@ -6530,6 +6553,9 @@ index 82b393d4d0..f41b8fa5e5 100644
 +	bool sondeTouchActive() const;	// doigt posé, ou relâché il y a moins de 600 ms (touchers iOS, pas la souris)
 +	void sondeForestiaLayout();
 +	void sondeForestiaKeys(Movie *movie);
++	uint32 _sondeFramesRun = 0;	// sonde « fps »
++	uint32 _sondeNavAppuiA = 0;	// Forestia 1 : heure du dernier appui livré au film (journal « nav »)
++	uint32 _sondeLieuChangeA = 0;	// Forestia 1 : heure du dernier changement de lieu (Gpos) ou de film
 +	Common::Rect _sondeFoCrop, _sondeFoPending;
 +	uint32 _sondeFoSince = 0;
 +	bool _sondeSkipIntro = false;
@@ -6537,7 +6563,7 @@ index 82b393d4d0..f41b8fa5e5 100644
  	DirectorEngine(OSystem *syst, const DirectorGameDescription *gameDesc);
  	~DirectorEngine() override;
  
-@@ -291,8 +301,54 @@ public:
+@@ -291,8 +304,54 @@ public:
  
  protected:
  	Common::Error run() override;
@@ -6592,7 +6618,7 @@ index 82b393d4d0..f41b8fa5e5 100644
  	const DirectorGameDescription *_gameDescription;
  	Common::HashMap<Common::String, Common::String> _cachedSaveFiles;
  	Common::FSNode _gameDataDir;
-@@ -312,6 +368,7 @@ public:
+@@ -312,6 +371,7 @@ public:
  	bool _vfwPaletteHack;
  
  	uint16 _key;
@@ -6600,7 +6626,7 @@ index 82b393d4d0..f41b8fa5e5 100644
  	int _keyCode;
  	byte _keyFlags;
  
-@@ -378,6 +435,8 @@ struct DirectorPlotData {
+@@ -378,6 +438,8 @@ struct DirectorPlotData {
  	uint32 backColor;
  	uint32 foreColor;
  	bool applyColor = false;
@@ -6609,7 +6635,7 @@ index 82b393d4d0..f41b8fa5e5 100644
  
  	// graphics.cpp
  	void setApplyColor();
-@@ -396,7 +455,7 @@ struct DirectorPlotData {
+@@ -396,7 +458,7 @@ struct DirectorPlotData {
  	                                                srf(old.srf), dst(old.dst),
  	                                                destRect(old.destRect), srcPoint(old.srcPoint),
  	                                                colorWhite(old.colorWhite), colorBlack(old.colorBlack),
@@ -6619,7 +6645,7 @@ index 82b393d4d0..f41b8fa5e5 100644
  			ms = new MacShape(*old.ms);
  		} else {
 diff --git a/engines/director/events.cpp b/engines/director/events.cpp
-index f843756913..31309c410a 100644
+index f843756913..2392d922e7 100644
 --- a/engines/director/events.cpp
 +++ b/engines/director/events.cpp
 @@ -22,6 +22,7 @@
@@ -6889,7 +6915,7 @@ index f843756913..31309c410a 100644
  				}
  			} else {
  				if (_lastEnteredChannelId) {
-@@ -252,17 +463,44 @@ bool Movie::processSysEvent(Common::Event &event) {
+@@ -252,17 +463,60 @@ bool Movie::processSysEvent(Common::Event &event) {
  	case Common::EVENT_LBUTTONDOWN:
  	case Common::EVENT_RBUTTONDOWN:
  		pos = event.mouse;
@@ -6914,6 +6940,22 @@ index f843756913..31309c410a 100644
 +			s_forSkipUp = true;
 +			return true;
 +		}
++		// ... et la même garde calée sur l'ARRIVÉE (retour du mainteneur 04/12 : « retour auto en revenant de la tour ») : un
++		// trajet dure souvent plus de 500 ms ; un toucher fait pendant le trajet, ou juste à l'arrivée, tombait sur le
++		// nouveau lieu, à l'endroit de la flèche de retour. Appui dans les 450 ms qui suivent un changement de lieu
++		// (Gpos) ou de film, au doigt, en balade (curseur du jeu = 1) : ignoré avec son relâchement.
++		if (event.type == Common::EVENT_LBUTTONDOWN && g_director->getGameId() && !strcmp(g_director->getGameId(), "forestia") &&
++				_vm->sondeTouchActive() && _vm->_sondeLieuChangeA && g_system->getMillis() - _vm->_sondeLieuChangeA < 450 &&
++				!forestiaGpos().empty() && g_lingo->_globalvars.getValOrDefault("Gcurseur").asInt() == 1) {
++			warning("sonde : Forestia, toucher %d ms après l'arrivée à %s ignoré", g_system->getMillis() - _vm->_sondeLieuChangeA, forestiaGpos().c_str());
++			s_forSkipUp = true;
++			return true;
++		}
++		if (event.type == Common::EVENT_LBUTTONDOWN && g_director->getGameId() && !strcmp(g_director->getGameId(), "forestia") &&
++				!forestiaGpos().empty()) {
++			warning("nav : appui en %d,%d sur le sprite %d à %s (image %d)", event.mouse.x, event.mouse.y, (int)spriteId, forestiaGpos().c_str(), sc->getCurrentFrameNum());
++			_vm->_sondeNavAppuiA = g_system->getMillis();
++		}
  		if (sc->_waitForClick) {
  			sc->_waitForClick = false;
  			sc->renderCursor(pos, true);
@@ -6935,7 +6977,7 @@ index f843756913..31309c410a 100644
  
  			// FIXME: Check if these are tracked with the right mouse button
  			_lastEventTime = g_director->getMacTicks();
-@@ -304,9 +542,25 @@ bool Movie::processSysEvent(Common::Event &event) {
+@@ -304,9 +558,25 @@ bool Movie::processSysEvent(Common::Event &event) {
  	case Common::EVENT_RBUTTONUP:
  		{
  			pos = event.mouse;
@@ -6961,7 +7003,7 @@ index f843756913..31309c410a 100644
  			LEvent ev = kEventMouseUp;
  			// In D5 and up, right mouse clicks don't trigger the mouseUp handler.
  			// They are caught by the rightMouseUp handler only.
-@@ -323,7 +577,152 @@ bool Movie::processSysEvent(Common::Event &event) {
+@@ -323,7 +593,152 @@ bool Movie::processSysEvent(Common::Event &event) {
  				}
  			}
  
@@ -7115,7 +7157,7 @@ index f843756913..31309c410a 100644
  
  			// D5 has special behavior here
  			if (g_director->getVersion() >= 500 && g_director->getVersion() < 600) {
-@@ -338,6 +737,7 @@ bool Movie::processSysEvent(Common::Event &event) {
+@@ -338,6 +753,7 @@ bool Movie::processSysEvent(Common::Event &event) {
  	case Common::EVENT_KEYDOWN:
  		_vm->_keyCode = _vm->_KeyCodes.contains(event.kbd.keycode) ? _vm->_KeyCodes[event.kbd.keycode] : 0;
  		_vm->_key = event.kbd.ascii;
@@ -7123,7 +7165,7 @@ index f843756913..31309c410a 100644
  		// While most non-letter keys don't affect "the keyPress", there
  		// are some that do and (sadly) we have to account for that.
  		switch (event.kbd.keycode) {
-@@ -380,6 +780,7 @@ bool Movie::processSysEvent(Common::Event &event) {
+@@ -380,6 +796,7 @@ bool Movie::processSysEvent(Common::Event &event) {
  	case Common::EVENT_KEYUP:
  		result = processInputEvent(kEventKeyUp, sc->getSpriteIDOfActiveWidget());
  		_vm->_keyFlags = event.kbd.flags;
@@ -7132,10 +7174,22 @@ index f843756913..31309c410a 100644
  
  	default:
 diff --git a/engines/director/frame.cpp b/engines/director/frame.cpp
-index d9261b8ee0..7e4824b46f 100644
+index d9261b8ee0..2cb23efdd0 100644
 --- a/engines/director/frame.cpp
 +++ b/engines/director/frame.cpp
-@@ -1271,6 +1271,9 @@ void Frame::readMainChannelsD6(Common::MemoryReadStreamEndian &stream, uint16 of
+@@ -1178,7 +1178,10 @@ void Frame::readMainChannelsD6(Common::MemoryReadStreamEndian &stream, uint16 of
+ 			break;
+ 		case 24+6:
+ 			_mainChannels.tempo = stream.readByte();
+-			if (_mainChannels.tempo && _mainChannels.tempo <= 120)
++			// (Révoltozoo : dans ce format un tempo de 1 à 120 est « attendre la vidéo de cette piste », pas une cadence :
++			// J5 image 125, tempo 113 repère -2 ; retenu comme cadence, il supprimait l'attente des images suivantes)
++			if (_mainChannels.tempo && _mainChannels.tempo <= 120 &&
++					!(g_director->getGameId() && !strcmp(g_director->getGameId(), "revoltozoo")))
+ 				_mainChannels.scoreCachedTempo = _mainChannels.tempo;
+ 			break;
+ 		case 24+7:
+@@ -1271,6 +1274,9 @@ void Frame::readMainChannelsD6(Common::MemoryReadStreamEndian &stream, uint16 of
  			break;
  		case 120+2:
  			_mainChannels.palette.paletteId.member = stream.readSint16();
@@ -7145,7 +7199,7 @@ index d9261b8ee0..7e4824b46f 100644
  			if (!g_director->hasPalette(_mainChannels.palette.paletteId))
  				_mainChannels.palette.paletteId = CastMemberID();
  			if (!_mainChannels.palette.paletteId.isNull())
-@@ -1336,6 +1339,16 @@ void Frame::readMainChannelsD6(Common::MemoryReadStreamEndian &stream, uint16 of
+@@ -1336,6 +1342,16 @@ void Frame::readMainChannelsD6(Common::MemoryReadStreamEndian &stream, uint16 of
  		error("Frame::readMainChannelsD6(): Read %" PRId64 " extra bytes", stream.pos() - finishPosition);
  	}
  
@@ -7162,6 +7216,18 @@ index d9261b8ee0..7e4824b46f 100644
  	_mainChannels.transChunkSize = CLIP<byte>(_mainChannels.transChunkSize, 0, 128);
  	_mainChannels.transDuration = CLIP<uint16>(_mainChannels.transDuration, 0, 32000);  // restrict to 32 secs
  }
+@@ -1636,7 +1652,10 @@ void Frame::readMainChannelsD7(Common::MemoryReadStreamEndian &stream, uint16 of
+ 			break;
+ 		case 48+6:
+ 			_mainChannels.tempo = stream.readByte();
+-			if (_mainChannels.tempo && _mainChannels.tempo <= 120)
++			// (Révoltozoo : dans ce format un tempo de 1 à 120 est « attendre la vidéo de cette piste », pas une cadence :
++			// J5 image 125, tempo 113 repère -2 ; retenu comme cadence, il supprimait l'attente des images suivantes)
++			if (_mainChannels.tempo && _mainChannels.tempo <= 120 &&
++					!(g_director->getGameId() && !strcmp(g_director->getGameId(), "revoltozoo")))
+ 				_mainChannels.scoreCachedTempo = _mainChannels.tempo;
+ 			break;
+ 		case 48+7:
 diff --git a/engines/director/graphics.cpp b/engines/director/graphics.cpp
 index 178f0467c8..c354b11fc8 100644
 --- a/engines/director/graphics.cpp
@@ -9050,10 +9116,10 @@ index f58d77664a..787a2fc5e3 100644
  		}
  
 diff --git a/engines/director/lingo/lingo-funcs.cpp b/engines/director/lingo/lingo-funcs.cpp
-index 563125e734..8b3c653760 100644
+index 563125e734..0dbb67cf26 100644
 --- a/engines/director/lingo/lingo-funcs.cpp
 +++ b/engines/director/lingo/lingo-funcs.cpp
-@@ -103,6 +103,18 @@ void Lingo::func_goto(Datum &frame, Datum &movie, bool calledfromgo) {
+@@ -103,6 +103,48 @@ void Lingo::func_goto(Datum &frame, Datum &movie, bool calledfromgo) {
  		return;
  	}
  
@@ -9069,10 +9135,40 @@ index 563125e734..8b3c653760 100644
 +		}
 +	}
 +
++	// Forestia 1 : rattrapage d'une voix par ses repères. Les gestionnaires wait (SHARED) et WAITS (F_111) font
++	// go(repère) quand la voix du canal 4 a passé le repère avant que la tête de lecture n'atteigne l'étiquette du même
++	// nom, donc toujours vers une étiquette PLUS LOIN dans la scène en cours. Or F_111 a deux étiquettes « start » :
++	// 219 (intro, agent volant poursuivi) et 3031 (les fourmis d'AB8, voix IMHERE, repère à 0,476 s). La première
++	// trouvée renvoyait à l'intro, la voix des fourmis continuant (retour du mainteneur, 05/12 : fourmis rejouées depuis la
++	// boîte à jeux, « ça reboucle à la première cinématique avec l'audio de la scène suivante » ; il suffit que la voix
++	// passe le repère avant l'image 3031, iPhone chargé). Même cas possible pour les autres noms en double des listes
++	// de repères (F_221 « alors », F_312 « tiens », F_321 « t1 ».. « t7 », « onj »...). Ici seulement : la première
++	// étiquette de ce nom APRÈS l'image courante ; aucune après = comportement inchangé (la première du film).
++	if (frame.type == STRING && g_director->getGameId() && !strcmp(g_director->getGameId(), "forestia") &&
++			score->_labels && !_state->callstack.empty() && _state->callstack.back()->sp.name &&
++			(_state->callstack.back()->sp.name->equalsIgnoreCase("wait") || _state->callstack.back()->sp.name->equalsIgnoreCase("WAITS"))) {
++		int cur = score->getCurrentFrameNum();
++		Common::String plain = Score::stripAccents(*frame.u.s);
++		int count = 0, after = 0;
++		for (auto &l : *score->_labels) {
++			if (!Score::stripAccents(l->name).equalsIgnoreCase(plain))
++				continue;
++			count++;
++			if (!after && l->number > cur)
++				after = l->number;
++		}
++		if (count > 1 && after) {
++			debug(1, "sonde : Forestia, go(\"%s\") de %s : étiquette en double, celle d'après l'image %d (%d) retenue",
++				frame.u.s->c_str(), _state->callstack.back()->sp.name->c_str(), cur, after);
++			score->setCurrentFrame(after);
++			return;
++		}
++	}
++
  	if (frame.type == STRING) {
  		debugC(3, kDebugLingoExec, "Lingo::func_goto(): going to frame \"%s\"", frame.u.s->c_str());
  		score->setStartToLabel(*frame.u.s);
-@@ -113,7 +125,10 @@ void Lingo::func_goto(Datum &frame, Datum &movie, bool calledfromgo) {
+@@ -113,7 +155,10 @@ void Lingo::func_goto(Datum &frame, Datum &movie, bool calledfromgo) {
  
  	// Since the frames are not going to be consecutive, we might run into
  	// an endge case, so better kill behaviors proactively.
@@ -13903,7 +13999,7 @@ index 3a9c0d538d..701728ed18 100644
  				}
  				for (byte j = 0; j < count; j++) {
 diff --git a/engines/director/score.cpp b/engines/director/score.cpp
-index f804086350..798f67cb98 100644
+index f804086350..ae869c3093 100644
 --- a/engines/director/score.cpp
 +++ b/engines/director/score.cpp
 @@ -41,6 +41,8 @@
@@ -14226,14 +14322,17 @@ index f804086350..798f67cb98 100644
  	} else if (!_window->_playbackPaused) {
  		// Loading the same frame; e.g. "go to frame".
  		// This is mostly a no-op, however any sprite changes for
-@@ -585,6 +810,14 @@ void Score::updateNextFrameTime() {
+@@ -585,6 +810,17 @@ void Score::updateNextFrameTime() {
  		} else { // D6+
  			int16 tempoCuePoint = _currentFrame->_mainChannels.tempoCuePoint;
  
 +			// Forestia 1 : image sans tempo, cadence D6 retenue de la partition (frame.cpp, readMainChannelsD6) : c'est
 +			// une cadence en images/s, pas un numéro de canal vidéo
++			// Révoltozoo aussi (retour du mainteneur 04/12, « Fouina Jones maxi accéléré et déréglé ») : en pleine partie de J5
++			// les images n'ont pas de tempo, la cadence retenue (30) était prise pour « attendre la vidéo de la piste 30 » :
++			// plus aucune attente, 40 images/s mesurées sur Mac au lieu de 30, bien plus sur iPhone
 +			if (!_currentFrame->_mainChannels.tempo && tempo && tempo <= 120 && tempo == _currentFrame->_mainChannels.scoreCachedTempo &&
-+					g_director->getGameId() && !strcmp(g_director->getGameId(), "forestia")) {
++					g_director->getGameId() && (!strcmp(g_director->getGameId(), "forestia") || !strcmp(g_director->getGameId(), "revoltozoo"))) {
 +				tempoCuePoint = tempo;
 +				tempo = 246;
 +			}
@@ -14241,7 +14340,7 @@ index f804086350..798f67cb98 100644
  			if (tempo == 255) {
  				// Wait for sound channel 1
  				_waitForChannel = 1;
-@@ -626,6 +859,51 @@ void Score::updateNextFrameTime() {
+@@ -626,6 +862,51 @@ void Score::updateNextFrameTime() {
  	}
  	_lastTempo = tempo;
  
@@ -14293,7 +14392,7 @@ index f804086350..798f67cb98 100644
  	if (debugChannelSet(-1, kDebugSlow))
  		_nextFrameTime += 1000;
  }
-@@ -671,7 +949,10 @@ void Score::update() {
+@@ -671,7 +952,10 @@ void Score::update() {
  		// exitFrame is not called in this case.
  		if (_haveInteractivity && !_window->_skipFrameAdvance && !_exitFrameCalled) {
  			// Exit the current frame. This can include scopeless ScoreScripts.
@@ -14305,7 +14404,7 @@ index f804086350..798f67cb98 100644
  			_exitFrameCalled = true;
  			_skipIdle = false;
  		}
-@@ -703,10 +984,15 @@ void Score::update() {
+@@ -703,9 +987,15 @@ void Score::update() {
  
  	CastMemberID oldSound1 = _currentFrame->_mainChannels.sound1;
  	CastMemberID oldSound2 = _currentFrame->_mainChannels.sound2;
@@ -14313,15 +14412,15 @@ index f804086350..798f67cb98 100644
  
  	// change current frame and load frame data, if required
  	updateCurrentFrame();
- 
++	g_director->_sondeFramesRun++;	// sonde « fps » : images réellement exécutées (boucles « go to the frame » comprises)
++
 +	// Forestia 1 : saut de la tête de lecture (gogo vers un autre lieu, retour d'une animation), ni image suivante
 +	// ni boucle sur place (go to the frame)
 +	_forestiaSaut = _curFrameNumber != oldFrameNum && _curFrameNumber != oldFrameNum + 1;
-+
+ 
  	// set the delay time/condition until the next frame
  	updateNextFrameTime();
- 
-@@ -777,6 +1063,10 @@ void Score::update() {
+@@ -777,6 +1067,10 @@ void Score::update() {
  
  			_disableGoPlayUpdateStage = prevDis;
  		}
@@ -14332,7 +14431,7 @@ index f804086350..798f67cb98 100644
  	}
  
  	bool sound1Changed = true;
-@@ -826,7 +1116,9 @@ void Score::update() {
+@@ -826,7 +1120,9 @@ void Score::update() {
  	count = _window->frozenLingoStateCount();
  	if (!_window->_playbackPaused) {
  		_exitFrameCalled = false;
@@ -14343,7 +14442,7 @@ index f804086350..798f67cb98 100644
  			_movie->processEvent(kEventEnterFrame);
  		}
  	}
-@@ -1039,9 +1331,18 @@ void Score::updateSprites(RenderMode mode, bool withClean) {
+@@ -1039,9 +1335,18 @@ void Score::updateSprites(RenderMode mode, bool withClean) {
  	}
  }
  
@@ -14362,7 +14461,7 @@ index f804086350..798f67cb98 100644
  
  	// Skip this if we don't have a palette instruction
  	CastMemberID currentPalette = _currentFrame->_mainChannels.palette.paletteId;
-@@ -1159,6 +1460,12 @@ bool Score::renderPrePaletteCycle(RenderMode mode) {
+@@ -1159,6 +1464,12 @@ bool Score::renderPrePaletteCycle(RenderMode mode) {
  void Score::setLastPalette() {
  	if (_puppetPalette)
  		return;
@@ -14375,7 +14474,7 @@ index f804086350..798f67cb98 100644
  
  	bool isCachedPalette = false;
  	CastMemberID currentPalette = _currentFrame->_mainChannels.palette.paletteId;
-@@ -1207,6 +1514,8 @@ bool Score::isPaletteColorCycling() {
+@@ -1207,6 +1518,8 @@ bool Score::isPaletteColorCycling() {
  void Score::renderPaletteCycle(RenderMode mode) {
  	if (_puppetPalette)
  		return;
@@ -14384,7 +14483,7 @@ index f804086350..798f67cb98 100644
  
  	// If the palette is defined in the frame and doesn't match
  	// the current one, set it
-@@ -1668,7 +1977,8 @@ uint16 Score::getSpriteIDOfActiveWidget() {
+@@ -1668,7 +1981,8 @@ uint16 Score::getSpriteIDOfActiveWidget() {
  }
  
  uint16 Score::getSpriteIDFromPos(Common::Point pos) {
@@ -14394,7 +14493,7 @@ index f804086350..798f67cb98 100644
  		CollisionTest test = _channels[i]->isMouseIn(pos);
  		if (test == kCollisionYes)
  			return i;
-@@ -1679,20 +1989,166 @@ uint16 Score::getSpriteIDFromPos(Common::Point pos) {
+@@ -1679,20 +1993,166 @@ uint16 Score::getSpriteIDFromPos(Common::Point pos) {
  	return 0;
  }
  
@@ -14565,7 +14664,7 @@ index f804086350..798f67cb98 100644
  		CollisionTest test = _channels[i]->isMouseIn(pos);
  		if (test == kCollisionYes && _channels[i]->_sprite->isActive())
  			return i;
-@@ -1722,6 +2178,7 @@ uint16 Score::getRollOverSpriteIDFromPos(Common::Point pos) {
+@@ -1722,6 +2182,7 @@ uint16 Score::getRollOverSpriteIDFromPos(Common::Point pos) {
  Common::Array<Channel *> Score::getSpriteIntersections(const Common::Rect &r) {
  	Common::Array<Channel *> intersections;
  	Common::Array<Channel *> appendix;
@@ -14573,7 +14672,7 @@ index f804086350..798f67cb98 100644
  
  	for (uint i = 0; i < _channels.size(); i++) {
  		if (!_channels[i]->isEmpty() && !r.findIntersectingRect(_channels[i]->getBbox()).isEmpty()) {
-@@ -1731,9 +2188,19 @@ Common::Array<Channel *> Score::getSpriteIntersections(const Common::Rect &r) {
+@@ -1731,9 +2192,19 @@ Common::Array<Channel *> Score::getSpriteIntersections(const Common::Rect &r) {
  				appendix.push_back(_channels[i]);
  			} else {
  				intersections.push_back(_channels[i]);
@@ -14593,7 +14692,7 @@ index f804086350..798f67cb98 100644
  	for (auto &ch : appendix) {
  		intersections.push_back(ch);
  	}
-@@ -1741,6 +2208,31 @@ Common::Array<Channel *> Score::getSpriteIntersections(const Common::Rect &r) {
+@@ -1741,6 +2212,31 @@ Common::Array<Channel *> Score::getSpriteIntersections(const Common::Rect &r) {
  	return intersections;
  }
  
@@ -14625,7 +14724,7 @@ index f804086350..798f67cb98 100644
  uint16 Score::getSpriteIdByMemberId(CastMemberID id) {
  	for (uint i = 0; i < _channels.size(); i++)
  		if (_channels[i]->_sprite->_castId == id)
-@@ -1868,6 +2360,43 @@ void Score::playSoundChannel(bool puppetOnly, bool sound1Changed, bool sound2Cha
+@@ -1868,6 +2364,43 @@ void Score::playSoundChannel(bool puppetOnly, bool sound1Changed, bool sound2Cha
  			sound1.asString().c_str(), sound->isChannelPuppet(1), _currentFrame->_mainChannels.soundType1, sound->getChannelVolume(1),
  			sound2.asString().c_str(), sound->isChannelPuppet(2), _currentFrame->_mainChannels.soundType2, sound->getChannelVolume(2));
  
@@ -14669,7 +14768,7 @@ index f804086350..798f67cb98 100644
  	if (sound->isChannelPuppet(1)) {
  		sound->playPuppetSound(1);
  	} else if (!puppetOnly && sound1Changed) {
-@@ -1987,6 +2516,10 @@ void Score::loadFrames(Common::SeekableReadStreamEndian &stream, uint16 version,
+@@ -1987,6 +2520,10 @@ void Score::loadFrames(Common::SeekableReadStreamEndian &stream, uint16 version,
  				_numChannelsDisplayed = 120;    // D6
  
  			_framesStream->readUint16(); // Skip
