@@ -3296,7 +3296,7 @@ index bef8577884..90f4a4698b 100644
  	bool _emptyFile;
  	FrameRateType _frameRateType;
 diff --git a/engines/director/castmember/filmloop.cpp b/engines/director/castmember/filmloop.cpp
-index 3b700f6a6f..cde5afeb04 100644
+index 3b700f6a6f..681945a27e 100644
 --- a/engines/director/castmember/filmloop.cpp
 +++ b/engines/director/castmember/filmloop.cpp
 @@ -19,6 +19,8 @@
@@ -3635,7 +3635,7 @@ index 3b700f6a6f..cde5afeb04 100644
  		for (auto &it : _children) {
  			if (it.tag == MKTAG('S', 'C', 'V', 'W')) {
  				filmLoopId = it.index;
-@@ -252,8 +505,399 @@ void FilmLoopCastMember::load() {
+@@ -252,8 +505,407 @@ void FilmLoopCastMember::load() {
  	if (loop) {
  		debugC(2, kDebugLoading, "****** FilmLoopCastMember::load(): Loading '%s' id: %d, %d bytes", tag2str(tag), filmLoopId, (int)loop->size());
  		_score = new Score(g_director->getCurrentMovie(), false);
@@ -3726,9 +3726,17 @@ index 3b700f6a6f..cde5afeb04 100644
 +					CastMember *om = oc ? oc->getCastMember(sp->_castId.member, false) : nullptr;
 +					if (om && om->_type != kCastLingoScript)
 +						continue;
-+					CastMember *nm = tc->getCastMember(sp->_castId.member, false);
-+					if (nm && nm->_type == kCastBitmap)
++					CastMember *nm = tc->getCastMember(sp->_castId.member, true);
++					if (nm && nm->_type == kCastBitmap) {
 +						sp->_castId = CastMemberID(sp->_castId.member, to);
++						// la taille notée (640x360, plein cadre) n'est pas celle de l'image : laissée telle quelle, l'ombre
++						// était étirée en grand rectangle sombre derrière l'homme au masque (capture du mainteneur, 06/12 soir)
++						Common::Rect r = nm->getInitialRect();
++						if (r.width() > 0 && r.height() > 0) {
++							sp->_width = r.width();
++							sp->_height = r.height();
++						}
++					}
 +				}
 +			}
 +		}
@@ -4280,7 +4288,7 @@ index a60dd43d94..959c1e67e1 100644
  	{ nullptr, nullptr },
  };
 diff --git a/engines/director/channel.cpp b/engines/director/channel.cpp
-index 83b8687934..c29eca3c72 100644
+index 83b8687934..2ced77115e 100644
 --- a/engines/director/channel.cpp
 +++ b/engines/director/channel.cpp
 @@ -19,11 +19,14 @@
@@ -4745,7 +4753,7 @@ index 83b8687934..c29eca3c72 100644
  
  	// Save bbox before swapping cast so we can restore visual position afterward.
  	Common::Rect oldBbox = getBbox();
-@@ -483,7 +795,11 @@ void Channel::setCast(CastMemberID memberID) {
+@@ -483,7 +795,16 @@ void Channel::setCast(CastMemberID memberID) {
  
  	// If the new cast member is a film loop, adjust _startPoint so the sprite
  	// stays at the same visual position regardless of registration offset changes.
@@ -4753,12 +4761,17 @@ index 83b8687934..c29eca3c72 100644
 +	// Forestia 1 : PAS de compensation. La sirène (F_132, sprite 54) change de boucle à chaque direction (membres 1-4,
 +	// tailles différentes, point d'alignement au centre) ; le jeu teste ses couloirs sur the loc : Director garde le loc,
 +	// la compensation le décalait de 10 à 15 px à chaque virage (sirène coincée hors des couloirs, dérive en tournant)
++	// Révoltozoo non plus : « Fouina Jones » (J5), l'homme au masque qui surgit en cours de partie. Ses boucles
++	// (« loop » 1-8, sprites 21-42) et leurs ombres remplacent un membre d'attente plus petit ; elles contiennent un
++	// morceau du décor de devant qui doit tomber pile sur le décor. Centrées sur le loc (Director), leur cadre est
++	// exactement celui du membre (sprite 42 : 200,215-284,343) ; compensées, elles étaient décalées d'une demi-taille
++	// (242,279-326,407) : bout de pierre, d'échelle ou de plante dessiné à côté (capture du mainteneur, 06/12 soir).
 +	if (hasChanged && sondeHadCast && _sprite->_cast && _sprite->_cast->_type == kCastFilmLoop &&
-+			!(g_director->getGameId() && !strcmp(g_director->getGameId(), "forestia"))) {
++			!(g_director->getGameId() && (!strcmp(g_director->getGameId(), "forestia") || !strcmp(g_director->getGameId(), "revoltozoo")))) {
  		Common::Rect newBbox = getBbox();
  		_sprite->_startPoint.x += oldBbox.left - newBbox.left;
  		_sprite->_startPoint.y += oldBbox.top - newBbox.top;
-@@ -535,6 +851,30 @@ void Channel::setClean(Sprite *nextSprite, bool partial) {
+@@ -535,6 +856,30 @@ void Channel::setClean(Sprite *nextSprite, bool partial) {
  		if (_sprite->_puppet || _sprite->_autoPuppet || (!nextSprite->isQDShape() && partial)) {
  			// Updating scripts, etc. does not require a full re-render
  			_sprite->_scriptId = nextSprite->_scriptId;
@@ -4789,7 +4802,7 @@ index 83b8687934..c29eca3c72 100644
  		} else {
  			previousCastId = _sprite->_castId;
  			replaceSprite(nextSprite);
-@@ -671,6 +1011,20 @@ void Channel::replaceSprite(Sprite *nextSprite) {
+@@ -671,6 +1016,20 @@ void Channel::replaceSprite(Sprite *nextSprite) {
  		if (nextSprite->_cast && nextSprite->_cast->_type == kCastFilmLoop) {
  			_filmLoopFrame = 1;
  		}
@@ -4810,7 +4823,7 @@ index 83b8687934..c29eca3c72 100644
  	}
  
  	_sprite->replaceFrom(nextSprite);
-@@ -696,9 +1050,15 @@ void Channel::setDirty() {
+@@ -696,9 +1055,15 @@ void Channel::setDirty() {
  void Channel::setPosition(int x, int y, bool force) {
  	Common::Point newPos(x, y);
  	if (_constraint > 0 && _score && _constraint <= _score->_channels.size()) {
