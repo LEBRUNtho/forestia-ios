@@ -9399,10 +9399,28 @@ index f58d77664a..3b62e778a5 100644
  		}
  
 diff --git a/engines/director/lingo/lingo-funcs.cpp b/engines/director/lingo/lingo-funcs.cpp
-index 563125e734..6499dbcf0e 100644
+index 563125e734..0c722a88c3 100644
 --- a/engines/director/lingo/lingo-funcs.cpp
 +++ b/engines/director/lingo/lingo-funcs.cpp
-@@ -103,6 +103,53 @@ void Lingo::func_goto(Datum &frame, Datum &movie, bool calledfromgo) {
+@@ -56,6 +56,17 @@ void Lingo::func_goto(Datum &frame, Datum &movie, bool calledfromgo) {
+ 		return;
+ 	}
+ 
++	// Forestia (Révoltozoo, « Fouina Jones ») : un go vers une étiquette qui n'existe pas dans ce film est ignoré
++	// par Director, l'image continue normalement. Ici il marquait quand même l'image comme quittée par un saut : son
++	// exitFrame n'était pas envoyé. Toucher le dé pendant l'arrivée sur la pyramide (images 126-136, V1 pas encore
++	// posé) faisait go("M") ; l'exitFrame de l'image 136 (BehaviorScript 202 : V1 = 1, V2 = 0...) sautait, V1 restait
++	// vide pour toute la partie et chaque toucher du dé refaisait go("M") : dé mort, seul son bruit (retour de
++	// le mainteneur 07/12, journal de l'iPhone : « Label M not found »)
++	if (_vm->gameIsForestia() && movie.type == VOID && frame.type == STRING && score->getLabel(*frame.u.s) == 0) {
++		warning("Label %s not found, go ignoré", frame.u.s->c_str());
++		return;
++	}
++
+ 	stage->_skipFrameAdvance = true;
+ 
+ 	// If there isn't already frozen Lingo (e.g. from a previous func_goto we haven't yet unfrozen),
+@@ -103,6 +114,53 @@ void Lingo::func_goto(Datum &frame, Datum &movie, bool calledfromgo) {
  		return;
  	}
  
@@ -9456,7 +9474,7 @@ index 563125e734..6499dbcf0e 100644
  	if (frame.type == STRING) {
  		debugC(3, kDebugLingoExec, "Lingo::func_goto(): going to frame \"%s\"", frame.u.s->c_str());
  		score->setStartToLabel(*frame.u.s);
-@@ -113,7 +160,10 @@ void Lingo::func_goto(Datum &frame, Datum &movie, bool calledfromgo) {
+@@ -113,7 +171,10 @@ void Lingo::func_goto(Datum &frame, Datum &movie, bool calledfromgo) {
  
  	// Since the frames are not going to be consecutive, we might run into
  	// an endge case, so better kill behaviors proactively.
