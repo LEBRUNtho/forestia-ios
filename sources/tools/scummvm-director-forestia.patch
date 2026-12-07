@@ -3296,7 +3296,7 @@ index bef8577884..90f4a4698b 100644
  	bool _emptyFile;
  	FrameRateType _frameRateType;
 diff --git a/engines/director/castmember/filmloop.cpp b/engines/director/castmember/filmloop.cpp
-index 3b700f6a6f..681945a27e 100644
+index 3b700f6a6f..5d9be84ff5 100644
 --- a/engines/director/castmember/filmloop.cpp
 +++ b/engines/director/castmember/filmloop.cpp
 @@ -19,6 +19,8 @@
@@ -3635,7 +3635,7 @@ index 3b700f6a6f..681945a27e 100644
  		for (auto &it : _children) {
  			if (it.tag == MKTAG('S', 'C', 'V', 'W')) {
  				filmLoopId = it.index;
-@@ -252,8 +505,407 @@ void FilmLoopCastMember::load() {
+@@ -252,8 +505,410 @@ void FilmLoopCastMember::load() {
  	if (loop) {
  		debugC(2, kDebugLoading, "****** FilmLoopCastMember::load(): Loading '%s' id: %d, %d bytes", tag2str(tag), filmLoopId, (int)loop->size());
  		_score = new Score(g_director->getCurrentMovie(), false);
@@ -3724,7 +3724,10 @@ index 3b700f6a6f..681945a27e 100644
 +						continue;
 +					Cast *oc = mv->getCasts()->getValOrDefault(sp->_castId.castLib, nullptr);
 +					CastMember *om = oc ? oc->getCastMember(sp->_castId.member, false) : nullptr;
-+					if (om && om->_type != kCastLingoScript)
++					// (une IMAGE de la bibliothèque notée est gardée ; une forme ne l'est pas : boucle « 8 », images 2 et 14,
++					// le membre 2 d'« Interne » est une forme pleine, dessinée en rectangle NOIR de 77x46 au centre de
++					// l'écran le temps d'une image, à chaque apparition au trou du bas : retour du mainteneur 06/12 soir)
++					if (om && om->_type == kCastBitmap)
 +						continue;
 +					CastMember *nm = tc->getCastMember(sp->_castId.member, true);
 +					if (nm && nm->_type == kCastBitmap) {
@@ -5018,7 +5021,7 @@ index 265a6930cd..8195b0c77d 100644
  	WINDEMO1("barbpauper", "Demo", "PPDemo.exe", "dde8ac96c47b16cb802a38feb1f1df19", 2519617, 900),
  
 diff --git a/engines/director/director.cpp b/engines/director/director.cpp
-index 7857289f15..2b49b83bf7 100644
+index 7857289f15..90fd177803 100644
 --- a/engines/director/director.cpp
 +++ b/engines/director/director.cpp
 @@ -19,15 +19,25 @@
@@ -5091,7 +5094,7 @@ index 7857289f15..2b49b83bf7 100644
  	delete _lingo;
  	delete _lingoProfiler;
  
-@@ -263,7 +294,1582 @@ void renderPendingWindow() { }
+@@ -263,7 +294,1592 @@ void renderPendingWindow() { }
  }
  #endif
  
@@ -6331,7 +6334,7 @@ index 7857289f15..2b49b83bf7 100644
 +			Common::String l = c.readLine();
 +			if (c.eos() && l.empty())
 +				break;
-+			int x, y;
++			int x, y, k2 = 0;
 +			if (sscanf(l.c_str(), "down %d %d", &x, &y) == 2 || sscanf(l.c_str(), "move %d %d", &x, &y) == 2 || sscanf(l.c_str(), "up %d %d", &x, &y) == 2) {
 +				// Sonde : glisser en plusieurs temps (down X Y / move X Y / up X Y)
 +				Common::Event e;
@@ -6564,6 +6567,16 @@ index 7857289f15..2b49b83bf7 100644
 +				if (fs && fs->_currentFrame)
 +					debug("sonde : fpsimage %d tempo=%d repere=%d retenu=%d", fs->getCurrentFrameNum(), (int)fs->_currentFrame->_mainChannels.tempo,
 +						(int)fs->_currentFrame->_mainChannels.tempoCuePoint, (int)fs->_currentFrame->_mainChannels.scoreCachedTempo);
++			} else if (sscanf(l.c_str(), "fdata %d %d %d", &x, &y, &k2) == 3) {
++				// Sonde : contenu de la partition pour le canal k2, images x à y (membre, plage, script d'image)
++				Score *fs = getCurrentMovie() ? getCurrentMovie()->getScore() : nullptr;
++				for (int f = x; fs && f <= y && f <= (int)fs->getFramesNum(); f++) {
++					Frame *fr = fs->getFrameData(f);
++					if (fr && k2 < (int)fr->_sprites.size() && fr->_sprites[k2])
++						debug("sonde : fdata image %d canal %d : %s, plage %d-%d ; script d'image %s", f, k2, fr->_sprites[k2]->_castId.asString().c_str(),
++							(int)fr->_sprites[k2]->_spriteInfo.startFrame, (int)fr->_sprites[k2]->_spriteInfo.endFrame, fr->_mainChannels.actionId.asString().c_str());
++					delete fr;
++				}
 +			} else if (l == "tempos") {
 +				// Sonde : toutes les images de la partition qui portent un tempo (tempo / repère / cadence retenue)
 +				Common::String s;
@@ -6674,7 +6687,7 @@ index 7857289f15..2b49b83bf7 100644
  	debug("Starting v%d Director game", getVersion());
  
  	// We want to avoid GUI errors for buildbot, because they hang it
-@@ -391,6 +1997,12 @@ Common::Error DirectorEngine::run() {
+@@ -391,6 +2007,12 @@ Common::Error DirectorEngine::run() {
  		DT::renderPendingWindow();
  
  		draw();
@@ -6687,7 +6700,7 @@ index 7857289f15..2b49b83bf7 100644
  		while (!_windowsToForget.empty()) {
  			Window *window = _windowsToForget.back();
  			_windowsToForget.pop_back();
-@@ -451,8 +2063,15 @@ Common::String DirectorEngine::getEXEName() const {
+@@ -451,8 +2073,15 @@ Common::String DirectorEngine::getEXEName() const {
  void DirectorEngine::parseOptions() {
  	_options.startMovie.startFrame = -1;
  
@@ -14260,7 +14273,7 @@ index 3a9c0d538d..701728ed18 100644
  				}
  				for (byte j = 0; j < count; j++) {
 diff --git a/engines/director/score.cpp b/engines/director/score.cpp
-index f804086350..ae869c3093 100644
+index f804086350..ce4e24a382 100644
 --- a/engines/director/score.cpp
 +++ b/engines/director/score.cpp
 @@ -41,6 +41,8 @@
@@ -14463,7 +14476,7 @@ index f804086350..ae869c3093 100644
  			keepWaiting = true;
  		} else {
  			_waitForVideoChannel = 0;
-@@ -508,14 +628,119 @@ void Score::updateCurrentFrame() {
+@@ -508,14 +628,166 @@ void Score::updateCurrentFrame() {
  
  		// Load the current sprite information into the _currentFrame data store.
  		// This copies in the frame data and updates _curFrameNumber.
@@ -14478,10 +14491,56 @@ index f804086350..ae869c3093 100644
 +			}
 +		}
 +
++		// Forestia : ce que la partition affichait dans chaque canal juste avant (pour les sauts en ARRIÈRE, plus bas)
++		struct ScorePrev { CastMemberID castId; Common::Point pos; int16 w, h; InkType ink; uint32 fore, back; bool moveable; };
++		Common::Array<ScorePrev> sondePrev;
++		// (Révoltozoo seulement : Forestia et Junior, en D6, ont leur propre règle plus bas et ne sont pas retouchés.
++		// Et seulement dans J5 : appliquée à tout le jeu, la règle gardait aussi l'image posée par Lingo sur l'objet
++		// d'inventaire (ZOO, sprite 107) avec la taille de la partition : dans la scène de la cage l'objet n'était plus
++		// touchable, partie complète bloquée à l'étape 7 le 06/12. À généraliser seulement après avoir traité ce cas.)
++		const bool sondeBack = _vm->getGameId() && !strcmp(_vm->getGameId(), "revoltozoo") && nextFrameNumberToLoad < _curFrameNumber &&
++			_movie->getMacName().hasPrefixIgnoreCase("J5");
++		if (sondeBack) {
++			for (uint ch = 0; ch < _currentFrame->_sprites.size(); ch++) {
++				Sprite *sp = _currentFrame->_sprites[ch];
++				sondePrev.push_back(ScorePrev{sp->_castId, sp->_startPoint, (int16)sp->_width, (int16)sp->_height, sp->_ink, sp->_foreColor, sp->_backColor, sp->_moveable});
++			}
++		}
++
 +		// Forestia : un saut d'image redessine toute la scène (restes du logo de démarrage, d'une vidéo dessinée
 +		// directement à l'écran ou d'une animation qui débordait de son cadre)
 +		bool jumped = _vm->gameIsForestia() && nextFrameNumberToLoad != _curFrameNumber + 1;
  		loadFrame(nextFrameNumberToLoad, true);
++		// Forestia : un saut en ARRIÈRE relit la partition depuis une image clé ; chaque canal y est « réécrit » et son
++		// masque de changement est plein, même quand la partition y met exactement la même chose qu'avant. Tout ce que
++		// Lingo avait changé était alors annulé. Révoltozoo, « Fouina Jones » (J5) : à la dernière image du lancer
++		// (script 201 de « dé ») le jeu copie la face tirée sur le dé au repos (m(3, the memberNum of sprite(6))) puis
++		// go("Q"), plus haut dans la partition : le dé revenait aussitôt sur son image de partition, la face 1 (retour de
++		// le mainteneur 06/12 soir). On ne garde du masque que ce que la partition change vraiment par rapport à l'image quittée.
++		if (sondeBack) {
++			for (uint ch = 0; ch < _currentFrame->_sprites.size() && ch < sondePrev.size(); ch++) {
++				Sprite *ns = _currentFrame->_sprites[ch];
++				const ScorePrev &pv = sondePrev[ch];
++				uint32 same = 0;
++				if (ns->_castId == pv.castId)
++					same |= kSCBCastId;
++				if (ns->_startPoint == pv.pos)
++					same |= kSCBStartPoint;
++				if (ns->_width == pv.w)
++					same |= kSCBWidth;
++				if (ns->_height == pv.h)
++					same |= kSCBHeight;
++				if (ns->_ink == pv.ink)
++					same |= kSCBInk;
++				if (ns->_foreColor == pv.fore)
++					same |= kSCBForeColor;
++				if (ns->_backColor == pv.back)
++					same |= kSCBBackColor;
++				if (ns->_moveable == pv.moveable)
++					same |= kSCBMoveable;
++				ns->_copyBackMask &= ~same;
++			}
++		}
 +		if (jumped)
 +			_window->forceFullRedraw();
 +		// le « clic qui a demandé un saut » ne vaut que pour l'image où il a eu lieu (sinon, en revenant plus tard
@@ -14520,8 +14579,9 @@ index f804086350..ae869c3093 100644
 +				if (c->_startFrame == -1 && newStart <= 0)
 +					continue;
 +				bool empty = _currentFrame->_sprites[ch]->_castId.member == 0 && _currentFrame->_sprites[ch]->_behaviors.empty();
-+				if (empty || newStart != c->_startFrame)
++				if (empty || newStart != c->_startFrame) {
 +					c->_sprite->_autoPuppet = kAPNone;
++				}
 +			}
 +		}
 +
@@ -14583,7 +14643,7 @@ index f804086350..ae869c3093 100644
  	} else if (!_window->_playbackPaused) {
  		// Loading the same frame; e.g. "go to frame".
  		// This is mostly a no-op, however any sprite changes for
-@@ -585,6 +810,17 @@ void Score::updateNextFrameTime() {
+@@ -585,6 +857,17 @@ void Score::updateNextFrameTime() {
  		} else { // D6+
  			int16 tempoCuePoint = _currentFrame->_mainChannels.tempoCuePoint;
  
@@ -14601,7 +14661,7 @@ index f804086350..ae869c3093 100644
  			if (tempo == 255) {
  				// Wait for sound channel 1
  				_waitForChannel = 1;
-@@ -626,6 +862,51 @@ void Score::updateNextFrameTime() {
+@@ -626,6 +909,51 @@ void Score::updateNextFrameTime() {
  	}
  	_lastTempo = tempo;
  
@@ -14653,7 +14713,7 @@ index f804086350..ae869c3093 100644
  	if (debugChannelSet(-1, kDebugSlow))
  		_nextFrameTime += 1000;
  }
-@@ -671,7 +952,10 @@ void Score::update() {
+@@ -671,7 +999,10 @@ void Score::update() {
  		// exitFrame is not called in this case.
  		if (_haveInteractivity && !_window->_skipFrameAdvance && !_exitFrameCalled) {
  			// Exit the current frame. This can include scopeless ScoreScripts.
@@ -14665,7 +14725,7 @@ index f804086350..ae869c3093 100644
  			_exitFrameCalled = true;
  			_skipIdle = false;
  		}
-@@ -703,9 +987,15 @@ void Score::update() {
+@@ -703,9 +1034,15 @@ void Score::update() {
  
  	CastMemberID oldSound1 = _currentFrame->_mainChannels.sound1;
  	CastMemberID oldSound2 = _currentFrame->_mainChannels.sound2;
@@ -14681,7 +14741,7 @@ index f804086350..ae869c3093 100644
  
  	// set the delay time/condition until the next frame
  	updateNextFrameTime();
-@@ -777,6 +1067,10 @@ void Score::update() {
+@@ -777,6 +1114,10 @@ void Score::update() {
  
  			_disableGoPlayUpdateStage = prevDis;
  		}
@@ -14692,7 +14752,7 @@ index f804086350..ae869c3093 100644
  	}
  
  	bool sound1Changed = true;
-@@ -826,7 +1120,9 @@ void Score::update() {
+@@ -826,7 +1167,9 @@ void Score::update() {
  	count = _window->frozenLingoStateCount();
  	if (!_window->_playbackPaused) {
  		_exitFrameCalled = false;
@@ -14703,7 +14763,7 @@ index f804086350..ae869c3093 100644
  			_movie->processEvent(kEventEnterFrame);
  		}
  	}
-@@ -1039,9 +1335,18 @@ void Score::updateSprites(RenderMode mode, bool withClean) {
+@@ -1039,9 +1382,18 @@ void Score::updateSprites(RenderMode mode, bool withClean) {
  	}
  }
  
@@ -14722,7 +14782,7 @@ index f804086350..ae869c3093 100644
  
  	// Skip this if we don't have a palette instruction
  	CastMemberID currentPalette = _currentFrame->_mainChannels.palette.paletteId;
-@@ -1159,6 +1464,12 @@ bool Score::renderPrePaletteCycle(RenderMode mode) {
+@@ -1159,6 +1511,12 @@ bool Score::renderPrePaletteCycle(RenderMode mode) {
  void Score::setLastPalette() {
  	if (_puppetPalette)
  		return;
@@ -14735,7 +14795,7 @@ index f804086350..ae869c3093 100644
  
  	bool isCachedPalette = false;
  	CastMemberID currentPalette = _currentFrame->_mainChannels.palette.paletteId;
-@@ -1207,6 +1518,8 @@ bool Score::isPaletteColorCycling() {
+@@ -1207,6 +1565,8 @@ bool Score::isPaletteColorCycling() {
  void Score::renderPaletteCycle(RenderMode mode) {
  	if (_puppetPalette)
  		return;
@@ -14744,7 +14804,7 @@ index f804086350..ae869c3093 100644
  
  	// If the palette is defined in the frame and doesn't match
  	// the current one, set it
-@@ -1668,7 +1981,8 @@ uint16 Score::getSpriteIDOfActiveWidget() {
+@@ -1668,7 +2028,8 @@ uint16 Score::getSpriteIDOfActiveWidget() {
  }
  
  uint16 Score::getSpriteIDFromPos(Common::Point pos) {
@@ -14754,7 +14814,7 @@ index f804086350..ae869c3093 100644
  		CollisionTest test = _channels[i]->isMouseIn(pos);
  		if (test == kCollisionYes)
  			return i;
-@@ -1679,20 +1993,166 @@ uint16 Score::getSpriteIDFromPos(Common::Point pos) {
+@@ -1679,20 +2040,166 @@ uint16 Score::getSpriteIDFromPos(Common::Point pos) {
  	return 0;
  }
  
@@ -14779,7 +14839,8 @@ index f804086350..ae869c3093 100644
 -	for (int i = _channels.size() - 1; i >= 0; i--) {
 +	uint16 found = 0;
 +	for (int i : channelsFrontToBack()) {
-+		CollisionTest test = _channels[i]->isMouseIn(pos);
+ 		CollisionTest test = _channels[i]->isMouseIn(pos);
+-		if (test == kCollisionYes && _channels[i]->_sprite->respondsToMouse())
 +		if (test == kCollisionYes && (_channels[i]->_sprite->respondsToMouse() || channelInstancesHandle(_channels[i], false))) {
 +			found = i;
 +			break;
@@ -14908,8 +14969,7 @@ index f804086350..ae869c3093 100644
 +
 +uint16 Score::getRolloverSpriteIDFromPos(Common::Point pos) {
 +	for (int i : channelsFrontToBack()) {
- 		CollisionTest test = _channels[i]->isMouseIn(pos);
--		if (test == kCollisionYes && _channels[i]->_sprite->respondsToMouse())
++		CollisionTest test = _channels[i]->isMouseIn(pos);
 +		if (test == kCollisionYes && (_channels[i]->_sprite->respondsToRollover() || channelInstancesHandle(_channels[i], true)))
  			return i;
  		else if (test == kCollisionHole)
@@ -14925,7 +14985,7 @@ index f804086350..ae869c3093 100644
  		CollisionTest test = _channels[i]->isMouseIn(pos);
  		if (test == kCollisionYes && _channels[i]->_sprite->isActive())
  			return i;
-@@ -1722,6 +2182,7 @@ uint16 Score::getRollOverSpriteIDFromPos(Common::Point pos) {
+@@ -1722,6 +2229,7 @@ uint16 Score::getRollOverSpriteIDFromPos(Common::Point pos) {
  Common::Array<Channel *> Score::getSpriteIntersections(const Common::Rect &r) {
  	Common::Array<Channel *> intersections;
  	Common::Array<Channel *> appendix;
@@ -14933,7 +14993,7 @@ index f804086350..ae869c3093 100644
  
  	for (uint i = 0; i < _channels.size(); i++) {
  		if (!_channels[i]->isEmpty() && !r.findIntersectingRect(_channels[i]->getBbox()).isEmpty()) {
-@@ -1731,9 +2192,19 @@ Common::Array<Channel *> Score::getSpriteIntersections(const Common::Rect &r) {
+@@ -1731,9 +2239,19 @@ Common::Array<Channel *> Score::getSpriteIntersections(const Common::Rect &r) {
  				appendix.push_back(_channels[i]);
  			} else {
  				intersections.push_back(_channels[i]);
@@ -14953,7 +15013,7 @@ index f804086350..ae869c3093 100644
  	for (auto &ch : appendix) {
  		intersections.push_back(ch);
  	}
-@@ -1741,6 +2212,31 @@ Common::Array<Channel *> Score::getSpriteIntersections(const Common::Rect &r) {
+@@ -1741,6 +2259,31 @@ Common::Array<Channel *> Score::getSpriteIntersections(const Common::Rect &r) {
  	return intersections;
  }
  
@@ -14985,7 +15045,7 @@ index f804086350..ae869c3093 100644
  uint16 Score::getSpriteIdByMemberId(CastMemberID id) {
  	for (uint i = 0; i < _channels.size(); i++)
  		if (_channels[i]->_sprite->_castId == id)
-@@ -1868,6 +2364,43 @@ void Score::playSoundChannel(bool puppetOnly, bool sound1Changed, bool sound2Cha
+@@ -1868,6 +2411,43 @@ void Score::playSoundChannel(bool puppetOnly, bool sound1Changed, bool sound2Cha
  			sound1.asString().c_str(), sound->isChannelPuppet(1), _currentFrame->_mainChannels.soundType1, sound->getChannelVolume(1),
  			sound2.asString().c_str(), sound->isChannelPuppet(2), _currentFrame->_mainChannels.soundType2, sound->getChannelVolume(2));
  
@@ -15029,7 +15089,7 @@ index f804086350..ae869c3093 100644
  	if (sound->isChannelPuppet(1)) {
  		sound->playPuppetSound(1);
  	} else if (!puppetOnly && sound1Changed) {
-@@ -1987,6 +2520,10 @@ void Score::loadFrames(Common::SeekableReadStreamEndian &stream, uint16 version,
+@@ -1987,6 +2567,10 @@ void Score::loadFrames(Common::SeekableReadStreamEndian &stream, uint16 version,
  				_numChannelsDisplayed = 120;    // D6
  
  			_framesStream->readUint16(); // Skip
