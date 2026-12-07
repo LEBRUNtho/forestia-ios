@@ -3296,7 +3296,7 @@ index bef8577884..90f4a4698b 100644
  	bool _emptyFile;
  	FrameRateType _frameRateType;
 diff --git a/engines/director/castmember/filmloop.cpp b/engines/director/castmember/filmloop.cpp
-index 3b700f6a6f..5d9be84ff5 100644
+index 3b700f6a6f..1eebb13321 100644
 --- a/engines/director/castmember/filmloop.cpp
 +++ b/engines/director/castmember/filmloop.cpp
 @@ -19,6 +19,8 @@
@@ -3342,13 +3342,20 @@ index 3b700f6a6f..5d9be84ff5 100644
  	float scaleX = 1.0f;
  	float scaleY = 1.0f;
  
-@@ -139,12 +156,49 @@ Common::Array<Channel> *FilmLoopCastMember::getSubChannels(Common::Rect &bbox, u
+@@ -139,12 +156,56 @@ Common::Array<Channel> *FilmLoopCastMember::getSubChannels(Common::Rect &bbox, u
  		scaleY = (float)bbox.height() / _initialRect.height();
  	}
  
 +	// Forestia Junior : un sous-sprite qui apparaît à cette image de la boucle reçoit beginSprite (la pomme croquée
 +	// compte les pommes mangées, sinon la manche ne finit jamais)
-+	if (g_director->gameIsForestia() && g_director->getVersion() < 700 && (int)frame != _lastBeginFrame) {
++	// Révoltozoo, « Fouina Jones » (J5) aussi : l'homme au masque qui surgit (boucles 1 à 8 de « loop ») porte à sa
++	// dernière image un comportement (BehaviorScript 33 à 40) dont le beginSprite met V5 ; l'exitFrame du jeu remet
++	// alors les huit trous à vide. Sans lui la boucle restait sur sa dernière image : au tirage suivant du même trou le
++	// membre ne changeait pas, la boucle ne repartait pas et l'homme au masque restait invisible ou à moitié dessiné
++	// (retour du mainteneur 07/12 ; masqué jusque-là par les sauts en arrière qui remettaient la partition)
++	const bool rzJ5 = g_director->getGameId() && !strcmp(g_director->getGameId(), "revoltozoo") && g_director->getCurrentMovie() &&
++		g_director->getCurrentMovie()->getMacName().hasPrefixIgnoreCase("J5");
++	if (g_director->gameIsForestia() && (g_director->getVersion() < 700 || rzJ5) && (int)frame != _lastBeginFrame) {
 +		// Forestia Junior : un sous-sprite à comportements qui ne continue pas à cette image reçoit endSprite. Labyrinthe
 +		// de Formiland (FJA) : le bouton (BS) pose la boucle « B8ON »... et met V2 à 3 (fourmi arrêtée) ; seul l'endSprite
 +		// d'un comportement de la boucle (BehaviorScript 286 « endsprite-bump ») remet V2 à 0 : sans lui, fourmi bloquée
@@ -3375,7 +3382,7 @@ index 3b700f6a6f..5d9be84ff5 100644
 +				_score->_scoreCache[frame - 1]->_sprites[iter] : nullptr;
 +			if (prev && !prev->_castId.isNull() && prev->_spriteListIdx == cur->_spriteListIdx)
 +				continue;
-+			debugC(1, kDebugLoading, "FilmLoopCastMember : boucle %d, image %d, sous-sprite %d : beginSprite de %d comportement(s)", _castId, frame, iter, cur->_behaviors.size());
++			debugC(1, kDebugLoading, "FilmLoopCastMember : boucle %d, image %d/%d, sous-sprite %d : beginSprite de %d comportement(s)", _castId, frame, (int)_score->_scoreCache.size(), iter, cur->_behaviors.size());
 +			for (auto &b : cur->_behaviors)
 +				_pendingBeginSprite.push_back(b);
 +		}
@@ -3392,7 +3399,7 @@ index 3b700f6a6f..5d9be84ff5 100644
  		if (src._cast == nullptr && _cast != nullptr)
  			src.setCast(src._castId);
  
-@@ -161,6 +215,9 @@ Common::Array<Channel> *FilmLoopCastMember::getSubChannels(Common::Rect &bbox, u
+@@ -161,6 +222,9 @@ Common::Array<Channel> *FilmLoopCastMember::getSubChannels(Common::Rect &bbox, u
  			src._stretch = true;
  
  			debugCN(5, kDebugImages, ", scaled: %d,%d %dx%d", src._startPoint.x, src._startPoint.y, src._width, src._height);
@@ -3402,7 +3409,7 @@ index 3b700f6a6f..5d9be84ff5 100644
  		} else {
  			src._startPoint.x = (src._startPoint.x - _initialRect.left) + bbox.left;
  			src._startPoint.y = (src._startPoint.y - _initialRect.top) + bbox.top;
-@@ -168,6 +225,25 @@ Common::Array<Channel> *FilmLoopCastMember::getSubChannels(Common::Rect &bbox, u
+@@ -168,6 +232,25 @@ Common::Array<Channel> *FilmLoopCastMember::getSubChannels(Common::Rect &bbox, u
  			debugCN(5, kDebugImages, ", no scaling");
  		}
  
@@ -3428,7 +3435,7 @@ index 3b700f6a6f..5d9be84ff5 100644
  		// Film loop frames are constructed as a series of Channels, much like how a normal frame
  		// is rendered by the Score. We don't include a pointer to the current Score here,
  		// that's only for querying the constraint channel which is not used.
-@@ -187,6 +263,8 @@ Common::Array<Channel> *FilmLoopCastMember::getSubChannels(Common::Rect &bbox, u
+@@ -187,6 +270,8 @@ Common::Array<Channel> *FilmLoopCastMember::getSubChannels(Common::Rect &bbox, u
  }
  
  CastMemberID FilmLoopCastMember::getSubChannelSound1(uint frame) {
@@ -3437,7 +3444,7 @@ index 3b700f6a6f..5d9be84ff5 100644
  	if (!_score || frame >= _score->_scoreCache.size()) {
  		warning("FilmLoopCastMember::getSubChannelSound1(): Film loop frame %d requested, only %d available", frame, _score ? _score->_scoreCache.size() : 0);
  		return CastMemberID();
-@@ -196,6 +274,8 @@ CastMemberID FilmLoopCastMember::getSubChannelSound1(uint frame) {
+@@ -196,6 +281,8 @@ CastMemberID FilmLoopCastMember::getSubChannelSound1(uint frame) {
  }
  
  CastMemberID FilmLoopCastMember::getSubChannelSound2(uint frame) {
@@ -3446,7 +3453,7 @@ index 3b700f6a6f..5d9be84ff5 100644
  	if (!_score || frame >= _score->_scoreCache.size()) {
  		warning("FilmLoopCastMember::getSubChannelSound2(): Film loop frame %d requested, only %d available", frame, _score ? _score->_scoreCache.size() : 0);
  		return CastMemberID();
-@@ -216,6 +296,178 @@ Common::String FilmLoopCastMember::formatInfo() {
+@@ -216,6 +303,178 @@ Common::String FilmLoopCastMember::formatInfo() {
  	);
  }
  
@@ -3625,7 +3632,7 @@ index 3b700f6a6f..5d9be84ff5 100644
  void FilmLoopCastMember::load() {
  	if (_loaded)
  		return;
-@@ -229,7 +481,8 @@ void FilmLoopCastMember::load() {
+@@ -229,7 +488,8 @@ void FilmLoopCastMember::load() {
  		filmLoopId = _castId + _cast->_castIDoffset;
  		tag = MKTAG('S', 'C', 'V', 'W');
  		loop = _cast->getResource(tag, filmLoopId);
@@ -3635,7 +3642,7 @@ index 3b700f6a6f..5d9be84ff5 100644
  		for (auto &it : _children) {
  			if (it.tag == MKTAG('S', 'C', 'V', 'W')) {
  				filmLoopId = it.index;
-@@ -252,8 +505,410 @@ void FilmLoopCastMember::load() {
+@@ -252,8 +512,410 @@ void FilmLoopCastMember::load() {
  	if (loop) {
  		debugC(2, kDebugLoading, "****** FilmLoopCastMember::load(): Loading '%s' id: %d, %d bytes", tag2str(tag), filmLoopId, (int)loop->size());
  		_score = new Score(g_director->getCurrentMovie(), false);
@@ -6824,7 +6831,7 @@ index 82b393d4d0..f378bd8232 100644
  			ms = new MacShape(*old.ms);
  		} else {
 diff --git a/engines/director/events.cpp b/engines/director/events.cpp
-index f843756913..3d67e07200 100644
+index f843756913..316aba7d7a 100644
 --- a/engines/director/events.cpp
 +++ b/engines/director/events.cpp
 @@ -22,6 +22,7 @@
@@ -7225,7 +7232,7 @@ index f843756913..3d67e07200 100644
  			LEvent ev = kEventMouseUp;
  			// In D5 and up, right mouse clicks don't trigger the mouseUp handler.
  			// They are caught by the rightMouseUp handler only.
-@@ -323,7 +629,152 @@ bool Movie::processSysEvent(Common::Event &event) {
+@@ -323,7 +629,154 @@ bool Movie::processSysEvent(Common::Event &event) {
  				}
  			}
  
@@ -7374,12 +7381,14 @@ index f843756913..3d67e07200 100644
 +				}
 +			}
 +
++			if (g_director->getGameId() && !strcmp(g_director->getGameId(), "revoltozoo") && _macName.hasPrefixIgnoreCase("J5"))
++				debug("sonde : J5 relâché en %d,%d image %d : sprite %d (cible %d)", pos.x, pos.y, sc->getCurrentFrameNum(), spriteId, upTarget);
 +			result = processInputEvent(ev, upTarget, pos);
 +			_junTapUpToDown = false;
  
  			// D5 has special behavior here
  			if (g_director->getVersion() >= 500 && g_director->getVersion() < 600) {
-@@ -338,6 +789,7 @@ bool Movie::processSysEvent(Common::Event &event) {
+@@ -338,6 +791,7 @@ bool Movie::processSysEvent(Common::Event &event) {
  	case Common::EVENT_KEYDOWN:
  		_vm->_keyCode = _vm->_KeyCodes.contains(event.kbd.keycode) ? _vm->_KeyCodes[event.kbd.keycode] : 0;
  		_vm->_key = event.kbd.ascii;
@@ -7387,7 +7396,7 @@ index f843756913..3d67e07200 100644
  		// While most non-letter keys don't affect "the keyPress", there
  		// are some that do and (sadly) we have to account for that.
  		switch (event.kbd.keycode) {
-@@ -380,6 +832,7 @@ bool Movie::processSysEvent(Common::Event &event) {
+@@ -380,6 +834,7 @@ bool Movie::processSysEvent(Common::Event &event) {
  	case Common::EVENT_KEYUP:
  		result = processInputEvent(kEventKeyUp, sc->getSpriteIDOfActiveWidget());
  		_vm->_keyFlags = event.kbd.flags;
@@ -9390,13 +9399,18 @@ index f58d77664a..3b62e778a5 100644
  		}
  
 diff --git a/engines/director/lingo/lingo-funcs.cpp b/engines/director/lingo/lingo-funcs.cpp
-index 563125e734..0dbb67cf26 100644
+index 563125e734..6499dbcf0e 100644
 --- a/engines/director/lingo/lingo-funcs.cpp
 +++ b/engines/director/lingo/lingo-funcs.cpp
-@@ -103,6 +103,48 @@ void Lingo::func_goto(Datum &frame, Datum &movie, bool calledfromgo) {
+@@ -103,6 +103,53 @@ void Lingo::func_goto(Datum &frame, Datum &movie, bool calledfromgo) {
  		return;
  	}
  
++	// sonde : trace des sauts de Révoltozoo J5 (dé qui ne répond plus, retour du mainteneur 07/12)
++	if (g_director->getGameId() && !strcmp(g_director->getGameId(), "revoltozoo") && score->getMovie() &&
++			score->getMovie()->getMacName().hasPrefixIgnoreCase("J5") && !(frame.type != STRING && frame.asInt() == score->getCurrentFrameNum()))
++		debug("sonde : J5 go(%s) depuis %d%s", frame.asString().c_str(), score->getCurrentFrameNum(), _inInputEvent ? " (clic)" : "");
++
 +	// Forestia (Révoltozoo J9) : le go(the frame + 1) d'un mouseUp ne doit pas être annulé par le go(the frame)
 +	// de l'exitFrame de la même image
 +	if (_vm->gameIsForestia()) {
@@ -9442,7 +9456,7 @@ index 563125e734..0dbb67cf26 100644
  	if (frame.type == STRING) {
  		debugC(3, kDebugLingoExec, "Lingo::func_goto(): going to frame \"%s\"", frame.u.s->c_str());
  		score->setStartToLabel(*frame.u.s);
-@@ -113,7 +155,10 @@ void Lingo::func_goto(Datum &frame, Datum &movie, bool calledfromgo) {
+@@ -113,7 +160,10 @@ void Lingo::func_goto(Datum &frame, Datum &movie, bool calledfromgo) {
  
  	// Since the frames are not going to be consecutive, we might run into
  	// an endge case, so better kill behaviors proactively.
