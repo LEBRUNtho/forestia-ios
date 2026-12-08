@@ -2784,7 +2784,7 @@ index 61df2732d4..4b62736c03 100644
  	Common::String getLinkedPath(int castId);
  	Common::String getVideoPath(int castId);
 diff --git a/engines/director/castmember/bitmap.cpp b/engines/director/castmember/bitmap.cpp
-index 6c928ccbd3..a5b95c7c4d 100644
+index 6c928ccbd3..c747f871e9 100644
 --- a/engines/director/castmember/bitmap.cpp
 +++ b/engines/director/castmember/bitmap.cpp
 @@ -19,6 +19,7 @@
@@ -3065,7 +3065,7 @@ index 6c928ccbd3..a5b95c7c4d 100644
  	if (adjustSize) {
  		auto surf = image.getSurface();
  		_size = surf->pitch * surf->h + _picture->getPaletteSize();
-@@ -923,6 +1106,20 @@ CollisionTest BitmapCastMember::isWithin(const Common::Rect &bbox, const Common:
+@@ -923,6 +1106,40 @@ CollisionTest BitmapCastMember::isWithin(const Common::Rect &bbox, const Common:
  	if (!bbox.contains(pos))
  		return kCollisionNo;
  
@@ -3076,8 +3076,28 @@ index 6c928ccbd3..a5b95c7c4d 100644
 +		if (x >= 0 && y >= 0 && x < srf.w && y < srf.h) {
 +			uint8 a, r, g, b;
 +			srf.format.colorToARGB(srf.getPixel(x, y), a, r, g, b);
-+			if (_hasAlpha && a < 128)
++			// Révoltozoo (Director 8.5) : seuil du membre (alphaThreshold, 0 par défaut = tout le cadre touchable). Objet
++			// d'inventaire du loup (fil de fer, ZOO sprite 107) : son milieu transparent ne prenait pas le doigt, le don à
++			// l'animal était impossible (08/12). Autres jeux : seuil 128 inchangé.
++			const bool rz = g_director->getGameId() && !strcmp(g_director->getGameId(), "revoltozoo");
++			if (_hasAlpha && (rz ? a < _alphaThreshold : a < 128)) {
++				// au doigt (iPhone) : un objet très fin (fil de fer du loup) est pris si le doigt tombe à 10 pixels de lui
++				if (rz && g_director->sondeTouchSeen()) {
++					const int R = 10;
++					for (int dy = -R; dy <= R; dy += 2)
++						for (int dx = -R; dx <= R; dx += 2) {
++							int px = pos.x + dx, py = pos.y + dy;
++							if (!bbox.contains(px, py))
++								continue;
++							int sx = (px - bbox.left) * srf.w / bbox.width(), sy = (py - bbox.top) * srf.h / bbox.height();
++							uint8 a3, r3, g3, b3;
++							srf.format.colorToARGB(srf.getPixel(sx, sy), a3, r3, g3, b3);
++							if (a3 >= _alphaThreshold && a3 > 0)
++								return kCollisionYes;
++						}
++				}
 +				return kCollisionNo;
++			}
 +			if ((ink == kInkTypeMatte || ink == kInkTypeBackgndTrans) && r == 255 && g == 255 && b == 255)
 +				return kCollisionNo;
 +		}
@@ -3086,7 +3106,7 @@ index 6c928ccbd3..a5b95c7c4d 100644
  	if (ink == kInkTypeMatte) {
  		Graphics::Surface *matte = getMatte(bbox);
  		return (matte ? *(byte *)(matte->getBasePtr(pos.x - bbox.left, pos.y - bbox.top)) : true) ? kCollisionYes : kCollisionNo;
-@@ -1097,6 +1294,11 @@ void BitmapCastMember::setField(int field, const Datum &d) {
+@@ -1097,6 +1314,11 @@ void BitmapCastMember::setField(int field, const Datum &d) {
  		}
  		return;
  	case kThePicture:
@@ -5028,7 +5048,7 @@ index 265a6930cd..8195b0c77d 100644
  	WINDEMO1("barbpauper", "Demo", "PPDemo.exe", "dde8ac96c47b16cb802a38feb1f1df19", 2519617, 900),
  
 diff --git a/engines/director/director.cpp b/engines/director/director.cpp
-index 7857289f15..90fd177803 100644
+index 7857289f15..599856f010 100644
 --- a/engines/director/director.cpp
 +++ b/engines/director/director.cpp
 @@ -19,15 +19,25 @@
@@ -5101,7 +5121,7 @@ index 7857289f15..90fd177803 100644
  	delete _lingo;
  	delete _lingoProfiler;
  
-@@ -263,7 +294,1592 @@ void renderPendingWindow() { }
+@@ -263,7 +294,1607 @@ void renderPendingWindow() { }
  }
  #endif
  
@@ -6452,6 +6472,21 @@ index 7857289f15..90fd177803 100644
 +						}
 +						if (ch->_sprite && ch->getBbox().contains(x, y))
 +							debug("sonde :   #%d dedans=%d souris=%d comportements=%d", k, (int)ch->isMouseIn(Common::Point(x, y)), (int)ch->_sprite->respondsToMouse(), ch->_sprite->_behaviors.size());
++						if (ch->_sprite && ch->getBbox().contains(x, y) && ch->_sprite->_cast && ch->_sprite->_cast->_type == kCastBitmap) {
++							BitmapCastMember *bm = (BitmapCastMember *)ch->_sprite->_cast;
++							Common::Rect bb = ch->getBbox();
++							int al = -1;
++							if (bm->_picture && bm->_picture->_surface.format.bytesPerPixel == 4) {
++								const Graphics::Surface &srf = bm->_picture->_surface;
++								int px = (x - bb.left) * srf.w / MAX<int>(bb.width(), 1), py = (y - bb.top) * srf.h / MAX<int>(bb.height(), 1);
++								uint8 a2, r2, g2, b2;
++								if (px >= 0 && py >= 0 && px < srf.w && py < srf.h) {
++									srf.format.colorToARGB(srf.getPixel(px, py), a2, r2, g2, b2);
++									al = a2;
++								}
++							}
++							debug("sonde :     image : seuil alpha %d, alpha du point %d, a un alpha %d", bm->_alphaThreshold, al, (int)bm->_hasAlpha);
++						}
 +					}
 +				}
 +			} else if (l.hasPrefix("dumpwidget ")) {
@@ -6694,7 +6729,7 @@ index 7857289f15..90fd177803 100644
  	debug("Starting v%d Director game", getVersion());
  
  	// We want to avoid GUI errors for buildbot, because they hang it
-@@ -391,6 +2007,12 @@ Common::Error DirectorEngine::run() {
+@@ -391,6 +2022,12 @@ Common::Error DirectorEngine::run() {
  		DT::renderPendingWindow();
  
  		draw();
@@ -6707,7 +6742,7 @@ index 7857289f15..90fd177803 100644
  		while (!_windowsToForget.empty()) {
  			Window *window = _windowsToForget.back();
  			_windowsToForget.pop_back();
-@@ -451,8 +2073,15 @@ Common::String DirectorEngine::getEXEName() const {
+@@ -451,8 +2088,15 @@ Common::String DirectorEngine::getEXEName() const {
  void DirectorEngine::parseOptions() {
  	_options.startMovie.startFrame = -1;
  
@@ -14305,7 +14340,7 @@ index 3a9c0d538d..701728ed18 100644
  				}
  				for (byte j = 0; j < count; j++) {
 diff --git a/engines/director/score.cpp b/engines/director/score.cpp
-index f804086350..ce4e24a382 100644
+index f804086350..7c6b6d3275 100644
 --- a/engines/director/score.cpp
 +++ b/engines/director/score.cpp
 @@ -41,6 +41,8 @@
@@ -14508,7 +14543,7 @@ index f804086350..ce4e24a382 100644
  			keepWaiting = true;
  		} else {
  			_waitForVideoChannel = 0;
-@@ -508,14 +628,166 @@ void Score::updateCurrentFrame() {
+@@ -508,14 +628,174 @@ void Score::updateCurrentFrame() {
  
  		// Load the current sprite information into the _currentFrame data store.
  		// This copies in the frame data and updates _curFrameNumber.
@@ -14530,8 +14565,11 @@ index f804086350..ce4e24a382 100644
 +		// Et seulement dans J5 : appliquée à tout le jeu, la règle gardait aussi l'image posée par Lingo sur l'objet
 +		// d'inventaire (ZOO, sprite 107) avec la taille de la partition : dans la scène de la cage l'objet n'était plus
 +		// touchable, partie complète bloquée à l'étape 7 le 06/12. À généraliser seulement après avoir traité ce cas.)
-+		const bool sondeBack = _vm->getGameId() && !strcmp(_vm->getGameId(), "revoltozoo") && nextFrameNumberToLoad < _curFrameNumber &&
-+			_movie->getMacName().hasPrefixIgnoreCase("J5");
++		// 08/12 : étendue à tout Révoltozoo (objet d'inventaire, sprite 107 de ZOO, posé par m(107, objet) au ramassage :
++		// chaque passage vers une vue plus haut dans la partition remettait le membre 3 de la partition, « mauvaise icône
++		// qui apparaît et disparaît », retour du mainteneur). Le cas de la cage est traité plus bas : membre gardé = taille
++		// gardée avec lui.
++		const bool sondeBack = _vm->getGameId() && !strcmp(_vm->getGameId(), "revoltozoo") && nextFrameNumberToLoad < _curFrameNumber;
 +		if (sondeBack) {
 +			for (uint ch = 0; ch < _currentFrame->_sprites.size(); ch++) {
 +				Sprite *sp = _currentFrame->_sprites[ch];
@@ -14570,6 +14608,11 @@ index f804086350..ce4e24a382 100644
 +					same |= kSCBBackColor;
 +				if (ns->_moveable == pv.moveable)
 +					same |= kSCBMoveable;
++				// membre posé par Lingo et gardé : sa taille va avec lui (sinon image de Lingo à la taille notée dans la
++				// partition : objet de la cage du loup intouchable, partie bloquée le 06/12)
++				if ((same & kSCBCastId) && ch < _channels.size() && _channels[ch]->_sprite->getAutoPuppet(kAPCast) &&
++						_channels[ch]->_sprite->_castId != ns->_castId)
++					same |= kSCBWidth | kSCBHeight;
 +				ns->_copyBackMask &= ~same;
 +			}
 +		}
@@ -14675,7 +14718,7 @@ index f804086350..ce4e24a382 100644
  	} else if (!_window->_playbackPaused) {
  		// Loading the same frame; e.g. "go to frame".
  		// This is mostly a no-op, however any sprite changes for
-@@ -585,6 +857,17 @@ void Score::updateNextFrameTime() {
+@@ -585,6 +865,17 @@ void Score::updateNextFrameTime() {
  		} else { // D6+
  			int16 tempoCuePoint = _currentFrame->_mainChannels.tempoCuePoint;
  
@@ -14693,7 +14736,7 @@ index f804086350..ce4e24a382 100644
  			if (tempo == 255) {
  				// Wait for sound channel 1
  				_waitForChannel = 1;
-@@ -626,6 +909,51 @@ void Score::updateNextFrameTime() {
+@@ -626,6 +917,51 @@ void Score::updateNextFrameTime() {
  	}
  	_lastTempo = tempo;
  
@@ -14745,7 +14788,7 @@ index f804086350..ce4e24a382 100644
  	if (debugChannelSet(-1, kDebugSlow))
  		_nextFrameTime += 1000;
  }
-@@ -671,7 +999,10 @@ void Score::update() {
+@@ -671,7 +1007,10 @@ void Score::update() {
  		// exitFrame is not called in this case.
  		if (_haveInteractivity && !_window->_skipFrameAdvance && !_exitFrameCalled) {
  			// Exit the current frame. This can include scopeless ScoreScripts.
@@ -14757,7 +14800,7 @@ index f804086350..ce4e24a382 100644
  			_exitFrameCalled = true;
  			_skipIdle = false;
  		}
-@@ -703,9 +1034,15 @@ void Score::update() {
+@@ -703,9 +1042,15 @@ void Score::update() {
  
  	CastMemberID oldSound1 = _currentFrame->_mainChannels.sound1;
  	CastMemberID oldSound2 = _currentFrame->_mainChannels.sound2;
@@ -14773,7 +14816,7 @@ index f804086350..ce4e24a382 100644
  
  	// set the delay time/condition until the next frame
  	updateNextFrameTime();
-@@ -777,6 +1114,10 @@ void Score::update() {
+@@ -777,6 +1122,10 @@ void Score::update() {
  
  			_disableGoPlayUpdateStage = prevDis;
  		}
@@ -14784,7 +14827,7 @@ index f804086350..ce4e24a382 100644
  	}
  
  	bool sound1Changed = true;
-@@ -826,7 +1167,9 @@ void Score::update() {
+@@ -826,7 +1175,9 @@ void Score::update() {
  	count = _window->frozenLingoStateCount();
  	if (!_window->_playbackPaused) {
  		_exitFrameCalled = false;
@@ -14795,7 +14838,7 @@ index f804086350..ce4e24a382 100644
  			_movie->processEvent(kEventEnterFrame);
  		}
  	}
-@@ -1039,9 +1382,18 @@ void Score::updateSprites(RenderMode mode, bool withClean) {
+@@ -1039,9 +1390,18 @@ void Score::updateSprites(RenderMode mode, bool withClean) {
  	}
  }
  
@@ -14814,7 +14857,7 @@ index f804086350..ce4e24a382 100644
  
  	// Skip this if we don't have a palette instruction
  	CastMemberID currentPalette = _currentFrame->_mainChannels.palette.paletteId;
-@@ -1159,6 +1511,12 @@ bool Score::renderPrePaletteCycle(RenderMode mode) {
+@@ -1159,6 +1519,12 @@ bool Score::renderPrePaletteCycle(RenderMode mode) {
  void Score::setLastPalette() {
  	if (_puppetPalette)
  		return;
@@ -14827,7 +14870,7 @@ index f804086350..ce4e24a382 100644
  
  	bool isCachedPalette = false;
  	CastMemberID currentPalette = _currentFrame->_mainChannels.palette.paletteId;
-@@ -1207,6 +1565,8 @@ bool Score::isPaletteColorCycling() {
+@@ -1207,6 +1573,8 @@ bool Score::isPaletteColorCycling() {
  void Score::renderPaletteCycle(RenderMode mode) {
  	if (_puppetPalette)
  		return;
@@ -14836,7 +14879,7 @@ index f804086350..ce4e24a382 100644
  
  	// If the palette is defined in the frame and doesn't match
  	// the current one, set it
-@@ -1668,7 +2028,8 @@ uint16 Score::getSpriteIDOfActiveWidget() {
+@@ -1668,7 +2036,8 @@ uint16 Score::getSpriteIDOfActiveWidget() {
  }
  
  uint16 Score::getSpriteIDFromPos(Common::Point pos) {
@@ -14846,7 +14889,7 @@ index f804086350..ce4e24a382 100644
  		CollisionTest test = _channels[i]->isMouseIn(pos);
  		if (test == kCollisionYes)
  			return i;
-@@ -1679,20 +2040,166 @@ uint16 Score::getSpriteIDFromPos(Common::Point pos) {
+@@ -1679,20 +2048,166 @@ uint16 Score::getSpriteIDFromPos(Common::Point pos) {
  	return 0;
  }
  
@@ -15017,7 +15060,7 @@ index f804086350..ce4e24a382 100644
  		CollisionTest test = _channels[i]->isMouseIn(pos);
  		if (test == kCollisionYes && _channels[i]->_sprite->isActive())
  			return i;
-@@ -1722,6 +2229,7 @@ uint16 Score::getRollOverSpriteIDFromPos(Common::Point pos) {
+@@ -1722,6 +2237,7 @@ uint16 Score::getRollOverSpriteIDFromPos(Common::Point pos) {
  Common::Array<Channel *> Score::getSpriteIntersections(const Common::Rect &r) {
  	Common::Array<Channel *> intersections;
  	Common::Array<Channel *> appendix;
@@ -15025,7 +15068,7 @@ index f804086350..ce4e24a382 100644
  
  	for (uint i = 0; i < _channels.size(); i++) {
  		if (!_channels[i]->isEmpty() && !r.findIntersectingRect(_channels[i]->getBbox()).isEmpty()) {
-@@ -1731,9 +2239,19 @@ Common::Array<Channel *> Score::getSpriteIntersections(const Common::Rect &r) {
+@@ -1731,9 +2247,19 @@ Common::Array<Channel *> Score::getSpriteIntersections(const Common::Rect &r) {
  				appendix.push_back(_channels[i]);
  			} else {
  				intersections.push_back(_channels[i]);
@@ -15045,7 +15088,7 @@ index f804086350..ce4e24a382 100644
  	for (auto &ch : appendix) {
  		intersections.push_back(ch);
  	}
-@@ -1741,6 +2259,31 @@ Common::Array<Channel *> Score::getSpriteIntersections(const Common::Rect &r) {
+@@ -1741,6 +2267,31 @@ Common::Array<Channel *> Score::getSpriteIntersections(const Common::Rect &r) {
  	return intersections;
  }
  
@@ -15077,7 +15120,7 @@ index f804086350..ce4e24a382 100644
  uint16 Score::getSpriteIdByMemberId(CastMemberID id) {
  	for (uint i = 0; i < _channels.size(); i++)
  		if (_channels[i]->_sprite->_castId == id)
-@@ -1868,6 +2411,43 @@ void Score::playSoundChannel(bool puppetOnly, bool sound1Changed, bool sound2Cha
+@@ -1868,6 +2419,43 @@ void Score::playSoundChannel(bool puppetOnly, bool sound1Changed, bool sound2Cha
  			sound1.asString().c_str(), sound->isChannelPuppet(1), _currentFrame->_mainChannels.soundType1, sound->getChannelVolume(1),
  			sound2.asString().c_str(), sound->isChannelPuppet(2), _currentFrame->_mainChannels.soundType2, sound->getChannelVolume(2));
  
@@ -15121,7 +15164,7 @@ index f804086350..ce4e24a382 100644
  	if (sound->isChannelPuppet(1)) {
  		sound->playPuppetSound(1);
  	} else if (!puppetOnly && sound1Changed) {
-@@ -1987,6 +2567,10 @@ void Score::loadFrames(Common::SeekableReadStreamEndian &stream, uint16 version,
+@@ -1987,6 +2575,10 @@ void Score::loadFrames(Common::SeekableReadStreamEndian &stream, uint16 version,
  				_numChannelsDisplayed = 120;    // D6
  
  			_framesStream->readUint16(); // Skip
