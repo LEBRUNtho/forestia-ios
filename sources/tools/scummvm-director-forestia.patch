@@ -475,10 +475,10 @@ index c48cf231e6..5dc2291074 100644
  	if (_restoreState)
  		[_view restoreApplicationState];
 diff --git a/backends/platform/ios7/ios7_common.h b/backends/platform/ios7/ios7_common.h
-index edc2c54420..6e13067338 100644
+index edc2c54420..465725a42f 100644
 --- a/backends/platform/ios7/ios7_common.h
 +++ b/backends/platform/ios7/ios7_common.h
-@@ -48,7 +48,12 @@ enum InputEvent {
+@@ -48,7 +48,13 @@ enum InputEvent {
  	kInputJoystickButtonDown,
  	kInputJoystickButtonUp,
  	kInputScreenChanged,
@@ -488,11 +488,12 @@ index edc2c54420..6e13067338 100644
 +	kInputAlbumTool,	// Sonde Album : bouton de la barre d'outils (bandes latérales)
 +	kInputAlbumTab,	// Sonde Album : bouton du menu des marque-pages
 +	kInputAlbumLayout,	// Sonde Album : lignes du jeu à afficher pour que les noms des marque-pages tiennent
++	kInputTouchCancelled,	// Forestia : contact annulé par le système (geste de sortie de l'app, appel...) : pas un clic
 +	kInputAlbumScreenSave	// Sonde Album (iPhone Duo) : pliage / dépliage : sauvegarde de la partie, sans gel ni silence
  };
  
  enum ScreenOrientation {
-@@ -108,5 +113,14 @@ Common::String iOS7_getDocumentsDir();
+@@ -108,5 +114,14 @@ Common::String iOS7_getDocumentsDir();
  Common::String iOS7_getAppBundleDir();
  TouchMode iOS7_getCurrentTouchMode();
  void iOS7_setSafeAreaInsets(int l, int r, int t, int b);
@@ -763,7 +764,7 @@ index f2b987b1ca..c6c01ce22b 100644
  }
  
 diff --git a/backends/platform/ios7/ios7_osys_events.cpp b/backends/platform/ios7/ios7_osys_events.cpp
-index 6263d2014a..6d70a017a1 100644
+index 6263d2014a..9c0fb0084f 100644
 --- a/backends/platform/ios7/ios7_osys_events.cpp
 +++ b/backends/platform/ios7/ios7_osys_events.cpp
 @@ -25,22 +25,73 @@
@@ -885,7 +886,7 @@ index 6263d2014a..6d70a017a1 100644
  			handleEvent_applicationResumed();
  			return false;
  
-@@ -150,6 +235,32 @@ bool OSystem_iOS7::pollEvent(Common::Event &event) {
+@@ -150,6 +235,38 @@ bool OSystem_iOS7::pollEvent(Common::Event &event) {
  			handleEvent_touchModeChanged();
  			break;
  
@@ -915,10 +916,16 @@ index 6263d2014a..6d70a017a1 100644
 +				return false;
 +			break;
 +
++		case kInputTouchCancelled:	// Forestia : contact annulé par le système
++			if (!handleEvent_touchEnded(event, internalEvent.value1, internalEvent.value2))
++				return false;
++			event.customType = 0x414C5443;	// 'ALTC' (les jeux qui ne le connaissent pas le voient comme un doigt levé)
++			break;
++
  		default:
  			break;
  		}
-@@ -166,11 +277,28 @@ bool OSystem_iOS7::handleEvent_touchBegan(Common::Event &event, int x, int y) {
+@@ -166,11 +283,28 @@ bool OSystem_iOS7::handleEvent_touchBegan(Common::Event &event, int x, int y) {
  	if (_currentTouchMode == kTouchModeDirect) {
  		Common::Point mouse(x, y);
  		dynamic_cast<iOSGraphicsManager *>(_graphicsManager)->notifyMousePosition(mouse);
@@ -1353,7 +1360,7 @@ index 7dd7047740..3ad193c079 100644
  
  #if TARGET_OS_IOS
 diff --git a/backends/platform/ios7/ios7_touch_controller.mm b/backends/platform/ios7/ios7_touch_controller.mm
-index 5d6bd2bdc7..81dad4a97c 100644
+index 5d6bd2bdc7..71535ceb2d 100644
 --- a/backends/platform/ios7/ios7_touch_controller.mm
 +++ b/backends/platform/ios7/ios7_touch_controller.mm
 @@ -49,6 +49,12 @@ - (BOOL)shouldHandleTouch:(UITouch *)touch {
@@ -1414,10 +1421,10 @@ index 5d6bd2bdc7..81dad4a97c 100644
  }
  
  - (void)touchesCancelled:(NSSet *)touches withEvent:(UIEvent *)event {
-+	// Sonde Album : contact annulé par le système = doigt levé
++	// Sonde Album : contact annulé par le système = doigt levé (Forestia : signalé à part, le moteur l'annule)
 +	if (_touch != nil && [touches containsObject:_touch] && [self shouldHandleTouch:_touch]) {
 +		CGPoint p = [self getLocationInView:_touch];
-+		[[self view] addEvent:InternalEvent(kInputTouchEnded, p.x, p.y)];
++		[[self view] addEvent:InternalEvent(kInputTouchCancelled, p.x, p.y)];
 +	}
 +	if (_touch != nil && ![touches containsObject:_touch])
 +		return;
@@ -1438,7 +1445,7 @@ index 011c75ae0e..bdf505701b 100644
  #endif
  
 diff --git a/backends/platform/ios7/ios7_video.mm b/backends/platform/ios7/ios7_video.mm
-index a64f0efe65..e1fd1d59cf 100644
+index a64f0efe65..06ab98dacd 100644
 --- a/backends/platform/ios7/ios7_video.mm
 +++ b/backends/platform/ios7/ios7_video.mm
 @@ -82,6 +82,178 @@ bool iOS7_fetchEvent(InternalEvent *event) {
@@ -1699,7 +1706,7 @@ index a64f0efe65..e1fd1d59cf 100644
  	[pinchKeyboard release];
  	[swipeRight release];
  	[swipeLeft release];
-@@ -553,6 +776,691 @@ -(void)safeAreaInsetsDidChange {
+@@ -553,6 +776,693 @@ -(void)safeAreaInsetsDidChange {
  	[super safeAreaInsetsDidChange];
  
  	[self adjustViewFrameForSafeArea];
@@ -1713,7 +1720,8 @@ index a64f0efe65..e1fd1d59cf 100644
 +	return @[@"magneto", @"marteau_pic", @"torche", @"arrosoir_mt", @"appphotos_mt", @"imprimante", @"help", @"sortie-00.pct",
 +		@"oil_bas", @"torche_bas", @"acide_bas", @"appphotos_bas", @"sortie", @"explosif_bas",	// jeu 2, jeu 3
 +		@"d_magneto", @"d_fire", @"d_camera", @"d_flute", @"d_printer", @"d_telecom", @"d_tambour", @"d_quit",	// jeux 4-5 (director.cpp)
-+		@"k_left", @"k_up", @"k_down", @"k_right", @"k_space", @"k_tab"];	// Forestia : touches des mini-jeux au clavier
++		@"k_left", @"k_up", @"k_down", @"k_right", @"k_space", @"k_tab",	// Forestia : touches des mini-jeux au clavier
++		@"r_retour"];	// Révoltozoo : retour à la vue précédente au cirque (rang 28, director.cpp)
 +}
 +
 +static BOOL albumIsKey(NSString *name) {
@@ -1744,7 +1752,8 @@ index a64f0efe65..e1fd1d59cf 100644
 +		@"d_quit": @"door.left.hand.open",	// jeux 4-5
 +		@"k_left": @"arrowtriangle.left.circle.fill", @"k_up": @"arrowtriangle.up.circle.fill",
 +		@"k_down": @"arrowtriangle.down.circle.fill", @"k_right": @"arrowtriangle.right.circle.fill",
-+		@"k_space": @"space", @"k_tab": @"hand.tap.fill"};	// Forestia
++		@"k_space": @"space", @"k_tab": @"hand.tap.fill",	// Forestia
++		@"r_retour": @"arrow.uturn.backward.circle.fill"};	// Révoltozoo
 +	UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:34 weight:UIImageSymbolWeightRegular];
 +	UIImage *sym = [UIImage systemImageNamed:symbols[name] ?: @"circle" withConfiguration:cfg];
 +	return [sym imageWithTintColor:[UIColor colorWithWhite:0.85 alpha:1.0] renderingMode:UIImageRenderingModeAlwaysOriginal];
@@ -2391,7 +2400,7 @@ index a64f0efe65..e1fd1d59cf 100644
  }
  #endif
  
-@@ -802,6 +1710,15 @@ - (void)keyboardPinch:(UIPinchGestureRecognizer *)recognizer {
+@@ -802,6 +1712,15 @@ - (void)keyboardPinch:(UIPinchGestureRecognizer *)recognizer {
  }
  #endif
  
@@ -2407,7 +2416,7 @@ index a64f0efe65..e1fd1d59cf 100644
  - (void)oneFingerTap:(UITapGestureRecognizer *)recognizer {
  	if (recognizer.state == UIGestureRecognizerStateEnded) {
  		[self addEvent:InternalEvent(kInputTap, kUIViewTapSingle, 1)];
-@@ -892,6 +1809,12 @@ - (void)handleKeyPress:(unichar)c withModifierFlags:(int)f {
+@@ -892,6 +1811,12 @@ - (void)handleKeyPress:(unichar)c withModifierFlags:(int)f {
  }
  
  - (void)handleMainMenuKey {
@@ -2420,7 +2429,7 @@ index a64f0efe65..e1fd1d59cf 100644
  	if ([self isInGame]) {
  		[self addEvent:InternalEvent(kInputMainMenu, 0, 0)];
  	}
-@@ -947,3 +1870,65 @@ - (void) endBackgroundSaveStateTask {
+@@ -947,3 +1872,65 @@ - (void) endBackgroundSaveStateTask {
  }
  
  @end
@@ -5048,7 +5057,7 @@ index 265a6930cd..8195b0c77d 100644
  	WINDEMO1("barbpauper", "Demo", "PPDemo.exe", "dde8ac96c47b16cb802a38feb1f1df19", 2519617, 900),
  
 diff --git a/engines/director/director.cpp b/engines/director/director.cpp
-index 7857289f15..599856f010 100644
+index 7857289f15..a41150c1c7 100644
 --- a/engines/director/director.cpp
 +++ b/engines/director/director.cpp
 @@ -19,15 +19,25 @@
@@ -5121,7 +5130,7 @@ index 7857289f15..599856f010 100644
  	delete _lingo;
  	delete _lingoProfiler;
  
-@@ -263,7 +294,1607 @@ void renderPendingWindow() { }
+@@ -263,7 +294,1694 @@ void renderPendingWindow() { }
  }
  #endif
  
@@ -5148,6 +5157,8 @@ index 7857289f15..599856f010 100644
 +	if (gameIsForestia()) {
 +		if (ConfMan.hasKey("album_layout") && ConfMan.getBool("album_layout"))
 +			sondeForestiaLayout();
++		else if (!strcmp(getGameId(), "revoltozoo"))
++			sondeForestiaKeys(getCurrentMovie());	// sans recadrage (iPad, Mac) : boutons quand même (Retour au cirque)
 +		return;
 +	}
 +	if (!gameIsAlbert4() && !gameIsAlbert5())
@@ -5361,6 +5372,11 @@ index 7857289f15..599856f010 100644
 +}
 +
 +void DirectorEngine::sondeToolCommand(int index, int state) {
++	if (index == 28) {	// « r_retour » (Révoltozoo, cirque) : à l'appui, pas au relâchement
++		if (state != 2)
++			sondeRzBack();
++		return;
++	}
 +	if (index >= kSondeKeyBase && index < kSondeKeyBase + kSondeKeyCount) {
 +		const int k = index - kSondeKeyBase;
 +		SondeScreenKey &s = s_sondeKeys[k];
@@ -5521,6 +5537,83 @@ index 7857289f15..599856f010 100644
 +}
 +
 +// Forestia : touches d'écran des mini-jeux au clavier (sirène de Forestia ; numéros J1, J2, J4 de Révoltozoo)
++// Révoltozoo au cirque (ZOO) : bouton « Retour » de l'app (demande du mainteneur, 08/12 : le jeu ne propose le demi-tour
++// que dans 28 vues sur 242). On retient les vues où le joueur s'est arrêté (image posée au moins 350 ms, avec au moins
++// une flèche de déplacement du jeu : comportements 10, 11, 12, 29, 30, 31, 32, 43 ou 44 de la bibliothèque « curseur »),
++// et le bouton ramène à la précédente par un simple go(image), comme les flèches du jeu.
++static Common::Array<int> s_rzBackHist;
++static int s_rzBackView = -1, s_rzBackFrame = -1, s_rzBackPeriode = -1;
++static uint32 s_rzBackSince = 0;
++static bool s_rzBackSkip = false;
++
++static bool rzIsNavView(Movie *movie) {
++	Score *sc = movie->getScore();
++	for (uint ch = 1; ch < sc->_channels.size(); ch++) {
++		Channel *c = sc->_channels[ch];
++		if (!c || !c->_visible || !c->_sprite || !c->_sprite->_cast)
++			continue;
++		for (auto &b : c->_sprite->_behaviors) {
++			const int mnum = b.memberID.member;
++			if (mnum != 10 && mnum != 11 && mnum != 12 && mnum != 29 && mnum != 30 && mnum != 31 && mnum != 32 && mnum != 43 && mnum != 44)
++				continue;
++			Cast *cast = movie->getCasts()->getValOrDefault(b.memberID.castLib, nullptr);
++			if (cast && cast->getCastName().equalsIgnoreCase("curseur"))
++				return true;
++		}
++	}
++	return false;
++}
++
++static bool rzPanelOpen(Score *sc) {
++	Channel *p97 = sc->getChannelById(97), *p109 = sc->getChannelById(109);
++	return (p97 && p97->_visible && p97->_sprite && p97->_sprite->_cast) || (p109 && p109->_visible && p109->_sprite && p109->_sprite->_cast);
++}
++
++// rend vrai si le bouton peut être montré
++static bool rzBackTick(Movie *movie, uint32 now) {
++	if (!movie || !movie->getScore() || !movie->getMacName().hasPrefixIgnoreCase("ZOO")) {
++		s_rzBackHist.clear();
++		s_rzBackView = s_rzBackFrame = -1;
++		return false;
++	}
++	Score *sc = movie->getScore();
++	const int periode = g_lingo->_globalvars.getValOrDefault("periode").asInt();
++	if (periode != s_rzBackPeriode) {	// jour / fin de journée / nuit : autres vues, on repart de zéro
++		s_rzBackPeriode = periode;
++		s_rzBackHist.clear();
++		s_rzBackView = -1;
++	}
++	const int f = sc->getCurrentFrameNum();
++	if (f != s_rzBackFrame) {
++		s_rzBackFrame = f;
++		s_rzBackSince = now;
++		return false;
++	}
++	if (now - s_rzBackSince < 350 || f == s_rzBackView)
++		return f == s_rzBackView && !s_rzBackHist.empty() && !rzPanelOpen(sc);
++	if (!rzIsNavView(movie))
++		return false;
++	if (s_rzBackView >= 0 && !s_rzBackSkip) {
++		s_rzBackHist.push_back(s_rzBackView);
++		if (s_rzBackHist.size() > 40)
++			s_rzBackHist.remove_at(0);
++	}
++	s_rzBackSkip = false;
++	s_rzBackView = f;
++	return !s_rzBackHist.empty() && !rzPanelOpen(sc);
++}
++
++void DirectorEngine::sondeRzBack() {
++	Movie *movie = getCurrentMovie();
++	if (!rzBackTick(movie, g_system->getMillis()) || s_rzBackHist.empty())
++		return;
++	int target = s_rzBackHist.back();
++	s_rzBackHist.pop_back();
++	s_rzBackSkip = true;	// la vue d'arrivée ne s'empile pas (sinon Retour ferait des allers-retours)
++	debug("sonde : Révoltozoo, bouton Retour : vue %d -> %d", movie->getScore()->getCurrentFrameNum(), target);
++	g_debugger->lingoEval(Common::String::format("go(%d)", target).c_str());
++}
++
 +void DirectorEngine::sondeForestiaKeys(Movie *movie) {
 +	Common::String name = movie ? movie->getMacName() : Common::String();
 +	name.toUppercase();
@@ -5534,7 +5627,10 @@ index 7857289f15..599856f010 100644
 +		tools += ",@tuto";
 +	if (!tools.empty())
 +		;
-+	else if (!strcmp(getGameId(), "revoltozoo") && name.hasPrefix("J1."))
++	else if (!strcmp(getGameId(), "revoltozoo") && name.hasPrefix("ZOO")) {
++		if (rzBackTick(movie, g_system->getMillis()))
++			tools = "r_retour";
++	} else if (!strcmp(getGameId(), "revoltozoo") && name.hasPrefix("J1."))
 +		tools = "k_up,k_down,k_space";
 +	else if (!strcmp(getGameId(), "revoltozoo") && name.hasPrefix("J2."))
 +		tools = "k_left,k_up,k_down,k_right";
@@ -6729,7 +6825,7 @@ index 7857289f15..599856f010 100644
  	debug("Starting v%d Director game", getVersion());
  
  	// We want to avoid GUI errors for buildbot, because they hang it
-@@ -391,6 +2022,12 @@ Common::Error DirectorEngine::run() {
+@@ -391,6 +2109,12 @@ Common::Error DirectorEngine::run() {
  		DT::renderPendingWindow();
  
  		draw();
@@ -6742,7 +6838,7 @@ index 7857289f15..599856f010 100644
  		while (!_windowsToForget.empty()) {
  			Window *window = _windowsToForget.back();
  			_windowsToForget.pop_back();
-@@ -451,8 +2088,15 @@ Common::String DirectorEngine::getEXEName() const {
+@@ -451,8 +2175,15 @@ Common::String DirectorEngine::getEXEName() const {
  void DirectorEngine::parseOptions() {
  	_options.startMovie.startFrame = -1;
  
@@ -6760,10 +6856,10 @@ index 7857289f15..599856f010 100644
  	Common::StringTokenizer tok(ConfMan.get("start_movie"), ",");
  
 diff --git a/engines/director/director.h b/engines/director/director.h
-index 82b393d4d0..f378bd8232 100644
+index 82b393d4d0..3b1b8a5fa7 100644
 --- a/engines/director/director.h
 +++ b/engines/director/director.h
-@@ -157,6 +157,20 @@ const int SCALE_THRESHOLD = 0x100;
+@@ -157,6 +157,21 @@ const int SCALE_THRESHOLD = 0x100;
  
  class DirectorEngine : public ::Engine {
  public:
@@ -6774,6 +6870,7 @@ index 82b393d4d0..f378bd8232 100644
 +	bool sondeTouchActive() const;	// doigt posé, ou relâché il y a moins de 600 ms (touchers iOS, pas la souris)
 +	void sondeForestiaLayout();
 +	void sondeForestiaKeys(Movie *movie);
++	void sondeRzBack();
 +	uint32 _sondeFramesRun = 0;	// sonde « fps »
 +	uint32 _sondeNavAppuiA = 0;	// Forestia 1 : heure du dernier appui livré au film (journal « nav »)
 +	uint32 _sondeLieuChangeA = 0;	// Forestia 1 : heure du dernier changement de lieu (Gpos) ou de film
@@ -6784,7 +6881,7 @@ index 82b393d4d0..f378bd8232 100644
  	DirectorEngine(OSystem *syst, const DirectorGameDescription *gameDesc);
  	~DirectorEngine() override;
  
-@@ -291,8 +305,54 @@ public:
+@@ -291,8 +306,54 @@ public:
  
  protected:
  	Common::Error run() override;
@@ -6839,7 +6936,7 @@ index 82b393d4d0..f378bd8232 100644
  	const DirectorGameDescription *_gameDescription;
  	Common::HashMap<Common::String, Common::String> _cachedSaveFiles;
  	Common::FSNode _gameDataDir;
-@@ -312,6 +372,7 @@ public:
+@@ -312,6 +373,7 @@ public:
  	bool _vfwPaletteHack;
  
  	uint16 _key;
@@ -6847,7 +6944,7 @@ index 82b393d4d0..f378bd8232 100644
  	int _keyCode;
  	byte _keyFlags;
  
-@@ -378,6 +439,8 @@ struct DirectorPlotData {
+@@ -378,6 +440,8 @@ struct DirectorPlotData {
  	uint32 backColor;
  	uint32 foreColor;
  	bool applyColor = false;
@@ -6856,7 +6953,7 @@ index 82b393d4d0..f378bd8232 100644
  
  	// graphics.cpp
  	void setApplyColor();
-@@ -396,7 +459,7 @@ struct DirectorPlotData {
+@@ -396,7 +460,7 @@ struct DirectorPlotData {
  	                                                srf(old.srf), dst(old.dst),
  	                                                destRect(old.destRect), srcPoint(old.srcPoint),
  	                                                colorWhite(old.colorWhite), colorBlack(old.colorBlack),
@@ -6866,7 +6963,7 @@ index 82b393d4d0..f378bd8232 100644
  			ms = new MacShape(*old.ms);
  		} else {
 diff --git a/engines/director/events.cpp b/engines/director/events.cpp
-index f843756913..316aba7d7a 100644
+index f843756913..5dc52ae744 100644
 --- a/engines/director/events.cpp
 +++ b/engines/director/events.cpp
 @@ -22,6 +22,7 @@
@@ -6885,7 +6982,7 @@ index f843756913..316aba7d7a 100644
  #include "director/movie.h"
  #include "director/score.h"
  #include "director/channel.h"
-@@ -49,7 +51,198 @@ bool DirectorEngine::pollEvent(Common::Event &event) {
+@@ -49,7 +51,217 @@ bool DirectorEngine::pollEvent(Common::Event &event) {
  		event = _injectedEvents.remove_at(0);
  		return true;
  	}
@@ -6941,6 +7038,9 @@ index f843756913..316aba7d7a 100644
 +static const Common::CustomEventType kSondeTabMark = 0x414C5047;	// 'ALPG'
 +static const Common::CustomEventType kSondeSynthetic = 0x414C5359;	// 'ALSY'
 +
++// Révoltozoo, objet d'inventaire (ZOO, sprite 107) : membre au moment de l'appui et appui « effectif »
++static int s_rzInvDownMember = -1;
++static bool s_rzInvDownDone = false;
 +static uint16 s_sondeDownSpriteId = 0;	// D7+: sprite under the mouse at mouseDown (mouseUpOutSide)
 +static Common::Point s_sondeDownPos;	// Révoltozoo : point de l'appui (doigt qui glisse un objet « pris »)
 +static uint16 s_sondeDownFrame = 0;	// image de l'appui
@@ -6991,6 +7091,22 @@ index f843756913..316aba7d7a 100644
 +		sondeTapNameArea(event.mouse.x, event.mouse.y);
 +		event.customType = 0;
 +		return false;
++	}
++	// contact annulé par le système (iOS : geste de sortie de l'app depuis le bas de l'écran, appel...) : pour les
++	// Forestia, pas un clic : l'appui encore en attente est abandonné, un appui déjà livré est relâché normalement.
++	// Révoltozoo (08/12) : le geste de sortie partait de l'inventaire, en bas à gauche, et y faisait un clic.
++	if (event.type == Common::EVENT_MOUSEMOVE && event.customType == 0x414C5443) {	// 'ALTC'
++		if (g_director->gameIsForestia() && _sondeHasPendingDown) {
++			debug("sonde : contact annulé par le système, appui en attente abandonné en %d,%d", event.mouse.x, event.mouse.y);
++			_sondeHasPendingDown = false;
++			_sondePendingUpAfter = false;
++			_sondeHasDeferredMove = false;
++			_sondeTouchHeld = false;
++			_sondeSwallowUntil = now + 600;
++			event.customType = 0;
++			return false;
++		}
++		event.customType = kSondeTouchEnded;
 +	}
 +	if (event.type == Common::EVENT_MOUSEMOVE && event.customType == kSondeTouchEnded) {
 +		if (_sondeHasPendingDown && g_director->gameIsForestia()) {
@@ -7085,7 +7201,7 @@ index f843756913..316aba7d7a 100644
  }
  
  bool DirectorEngine::processSysEvents(bool captureClick, bool skipWindowManager) {
-@@ -117,6 +310,9 @@ bool DirectorEngine::processSysEvents(bool captureClick, bool skipWindowManager)
+@@ -117,6 +329,9 @@ bool DirectorEngine::processSysEvents(bool captureClick, bool skipWindowManager)
  }
  
  void DirectorEngine::processEventQUIT() {
@@ -7095,7 +7211,7 @@ index f843756913..316aba7d7a 100644
  	if (g_lingo->_exitLock) {
  		Common::U32String message = _("The game prevents quitting at this moment. Are you sure you want to quit anyway?");
  		GUI::MessageDialog dialog(message, _("Yes"), _("No"));
-@@ -153,6 +349,29 @@ bool Window::processSysEvent(Common::Event &event) {
+@@ -153,6 +368,29 @@ bool Window::processSysEvent(Common::Event &event) {
  	return flag;
  }
  
@@ -7125,7 +7241,7 @@ index f843756913..316aba7d7a 100644
  bool Movie::processSysEvent(Common::Event &event) {
  	// When in GUI message box is being shown, movie may record clicking on the message box as a movie event
  	// Make sure that these events (mouseUp, mouseDown) are not recorded in the movie
-@@ -174,6 +393,23 @@ bool Movie::processSysEvent(Common::Event &event) {
+@@ -174,6 +412,23 @@ bool Movie::processSysEvent(Common::Event &event) {
  		else
  			spriteId = _score->getMouseSpriteIDFromPos(event.mouse);
  
@@ -7149,7 +7265,7 @@ index f843756913..316aba7d7a 100644
  		_currentHoveredSpriteId = spriteId;
  		_lastMousePos = event.mouse;
  	}
-@@ -231,14 +467,17 @@ bool Movie::processSysEvent(Common::Event &event) {
+@@ -231,14 +486,17 @@ bool Movie::processSysEvent(Common::Event &event) {
  				if (g_system->getEventManager()->getButtonState() == 0)
  					return true;
  
@@ -7171,7 +7287,7 @@ index f843756913..316aba7d7a 100644
  				}
  			} else {
  				if (_lastEnteredChannelId) {
-@@ -252,17 +491,68 @@ bool Movie::processSysEvent(Common::Event &event) {
+@@ -252,17 +510,68 @@ bool Movie::processSysEvent(Common::Event &event) {
  	case Common::EVENT_LBUTTONDOWN:
  	case Common::EVENT_RBUTTONDOWN:
  		pos = event.mouse;
@@ -7241,7 +7357,26 @@ index f843756913..316aba7d7a 100644
  
  			// FIXME: Check if these are tracked with the right mouse button
  			_lastEventTime = g_director->getMacTicks();
-@@ -304,9 +594,25 @@ bool Movie::processSysEvent(Common::Event &event) {
+@@ -289,7 +598,18 @@ bool Movie::processSysEvent(Common::Event &event) {
+ 			}
+ 
+ 			debugC(3, kDebugEvents, "Movie::processSysEvent(): Button Down @(%d, %d), movie '%s'", pos.x, pos.y, _macName.c_str());
++			const bool rzInv = g_director->getGameId() && !strcmp(g_director->getGameId(), "revoltozoo") && _macName.hasPrefixIgnoreCase("ZOO") &&
++				ev == kEventMouseDown && s_sondeDownSpriteId == 107 && sc->getChannelById(107);
++			if (rzInv)
++				s_rzInvDownMember = sc->getChannelById(107)->_sprite->_castId.member;
+ 			result = processInputEvent(ev, 0, pos);
++			// Révoltozoo : le mouseDown de l'objet d'inventaire (BehaviorScript 259 : simain() puis membre + 10) s'arrête
++			// quand le curseur du jeu est caché, son mouseUp (membre - 10) non : un toucher à ce moment-là donnait un
++			// membre 8 - 10 = -2, objet invisible pour la suite (retour du mainteneur 08/12). On retient si l'appui a pris.
++			if (rzInv && sc->getChannelById(107))
++				s_rzInvDownDone = sc->getChannelById(107)->_sprite->_castId.member != s_rzInvDownMember;
++			else if (ev == kEventMouseDown)
++				s_rzInvDownDone = false;
+ 
+ 			// D5 has special behavior here
+ 			if (g_director->getVersion() >= 500 && g_director->getVersion() < 600) {
+@@ -304,9 +624,25 @@ bool Movie::processSysEvent(Common::Event &event) {
  	case Common::EVENT_RBUTTONUP:
  		{
  			pos = event.mouse;
@@ -7267,7 +7402,7 @@ index f843756913..316aba7d7a 100644
  			LEvent ev = kEventMouseUp;
  			// In D5 and up, right mouse clicks don't trigger the mouseUp handler.
  			// They are caught by the rightMouseUp handler only.
-@@ -323,7 +629,154 @@ bool Movie::processSysEvent(Common::Event &event) {
+@@ -323,7 +659,164 @@ bool Movie::processSysEvent(Common::Event &event) {
  				}
  			}
  
@@ -7416,6 +7551,16 @@ index f843756913..316aba7d7a 100644
 +				}
 +			}
 +
++			// Révoltozoo : relâché sur l'objet d'inventaire sans appui qui ait pris (voir le mouseDown) : ignoré, comme si
++			// rien ne s'était passé (sinon membre - 10 : objet invisible, « disparu avant la remise au singe »)
++			if (ev == kEventMouseUp && g_director->getGameId() && !strcmp(g_director->getGameId(), "revoltozoo") &&
++					_macName.hasPrefixIgnoreCase("ZOO") && (upTarget ? upTarget : spriteId) == 107 && !s_rzInvDownDone) {
++				debug("sonde : Révoltozoo, relâché sur l'objet d'inventaire sans appui pris, ignoré (image %d)", sc->getCurrentFrameNum());
++				s_rzInvDownDone = false;
++				return true;
++			}
++			if (ev == kEventMouseUp)
++				s_rzInvDownDone = false;
 +			if (g_director->getGameId() && !strcmp(g_director->getGameId(), "revoltozoo") && _macName.hasPrefixIgnoreCase("J5"))
 +				debug("sonde : J5 relâché en %d,%d image %d : sprite %d (cible %d)", pos.x, pos.y, sc->getCurrentFrameNum(), spriteId, upTarget);
 +			result = processInputEvent(ev, upTarget, pos);
@@ -7423,7 +7568,7 @@ index f843756913..316aba7d7a 100644
  
  			// D5 has special behavior here
  			if (g_director->getVersion() >= 500 && g_director->getVersion() < 600) {
-@@ -338,6 +791,7 @@ bool Movie::processSysEvent(Common::Event &event) {
+@@ -338,6 +831,7 @@ bool Movie::processSysEvent(Common::Event &event) {
  	case Common::EVENT_KEYDOWN:
  		_vm->_keyCode = _vm->_KeyCodes.contains(event.kbd.keycode) ? _vm->_KeyCodes[event.kbd.keycode] : 0;
  		_vm->_key = event.kbd.ascii;
@@ -7431,7 +7576,7 @@ index f843756913..316aba7d7a 100644
  		// While most non-letter keys don't affect "the keyPress", there
  		// are some that do and (sadly) we have to account for that.
  		switch (event.kbd.keycode) {
-@@ -380,6 +834,7 @@ bool Movie::processSysEvent(Common::Event &event) {
+@@ -380,6 +874,7 @@ bool Movie::processSysEvent(Common::Event &event) {
  	case Common::EVENT_KEYUP:
  		result = processInputEvent(kEventKeyUp, sc->getSpriteIDOfActiveWidget());
  		_vm->_keyFlags = event.kbd.flags;
@@ -14340,7 +14485,7 @@ index 3a9c0d538d..701728ed18 100644
  				}
  				for (byte j = 0; j < count; j++) {
 diff --git a/engines/director/score.cpp b/engines/director/score.cpp
-index f804086350..7c6b6d3275 100644
+index f804086350..a102393b13 100644
 --- a/engines/director/score.cpp
 +++ b/engines/director/score.cpp
 @@ -41,6 +41,8 @@
@@ -14838,7 +14983,29 @@ index f804086350..7c6b6d3275 100644
  			_movie->processEvent(kEventEnterFrame);
  		}
  	}
-@@ -1039,9 +1390,18 @@ void Score::updateSprites(RenderMode mode, bool withClean) {
+@@ -973,6 +1324,21 @@ void Score::updateSprites(RenderMode mode, bool withClean) {
+ 	_movie->_currentKeyDownSpriteScriptID = CastMemberID();
+ 	_movie->_currentKeyDownSpriteImmediate = false;
+ 
++	// Révoltozoo : réglage du volume du jeu (barre « volume » et clé de sol « clefvol », en bas à gauche) retiré : au
++	// doigt il ne marchait pas et gênait (retour du mainteneur 08/12) ; le son reste au niveau du jeu. Caché et intouchable.
++	if (_vm->getGameId() && !strcmp(_vm->getGameId(), "revoltozoo")) {
++		for (uint16 i = 1; i < _channels.size(); i++) {
++			Channel *c = _channels[i];
++			if (!c->_visible || !c->_sprite || !c->_sprite->_cast)
++				continue;
++			CastMemberInfo *ci = c->_sprite->_cast->getInfo();
++			if (ci && (ci->name.equalsIgnoreCase("clefvol") || ci->name.hasPrefixIgnoreCase("volume"))) {
++				c->_visible = false;
++				c->setDirty();
++			}
++		}
++	}
++
+ 	for (uint16 i = 0; i < _channels.size(); i++) {
+ 		Channel *channel = _channels[i];
+ 		Sprite *currentSprite = channel->_sprite;
+@@ -1039,9 +1405,18 @@ void Score::updateSprites(RenderMode mode, bool withClean) {
  	}
  }
  
@@ -14857,7 +15024,7 @@ index f804086350..7c6b6d3275 100644
  
  	// Skip this if we don't have a palette instruction
  	CastMemberID currentPalette = _currentFrame->_mainChannels.palette.paletteId;
-@@ -1159,6 +1519,12 @@ bool Score::renderPrePaletteCycle(RenderMode mode) {
+@@ -1159,6 +1534,12 @@ bool Score::renderPrePaletteCycle(RenderMode mode) {
  void Score::setLastPalette() {
  	if (_puppetPalette)
  		return;
@@ -14870,7 +15037,7 @@ index f804086350..7c6b6d3275 100644
  
  	bool isCachedPalette = false;
  	CastMemberID currentPalette = _currentFrame->_mainChannels.palette.paletteId;
-@@ -1207,6 +1573,8 @@ bool Score::isPaletteColorCycling() {
+@@ -1207,6 +1588,8 @@ bool Score::isPaletteColorCycling() {
  void Score::renderPaletteCycle(RenderMode mode) {
  	if (_puppetPalette)
  		return;
@@ -14879,7 +15046,7 @@ index f804086350..7c6b6d3275 100644
  
  	// If the palette is defined in the frame and doesn't match
  	// the current one, set it
-@@ -1668,7 +2036,8 @@ uint16 Score::getSpriteIDOfActiveWidget() {
+@@ -1668,7 +2051,8 @@ uint16 Score::getSpriteIDOfActiveWidget() {
  }
  
  uint16 Score::getSpriteIDFromPos(Common::Point pos) {
@@ -14889,7 +15056,7 @@ index f804086350..7c6b6d3275 100644
  		CollisionTest test = _channels[i]->isMouseIn(pos);
  		if (test == kCollisionYes)
  			return i;
-@@ -1679,20 +2048,166 @@ uint16 Score::getSpriteIDFromPos(Common::Point pos) {
+@@ -1679,20 +2063,166 @@ uint16 Score::getSpriteIDFromPos(Common::Point pos) {
  	return 0;
  }
  
@@ -15060,7 +15227,7 @@ index f804086350..7c6b6d3275 100644
  		CollisionTest test = _channels[i]->isMouseIn(pos);
  		if (test == kCollisionYes && _channels[i]->_sprite->isActive())
  			return i;
-@@ -1722,6 +2237,7 @@ uint16 Score::getRollOverSpriteIDFromPos(Common::Point pos) {
+@@ -1722,6 +2252,7 @@ uint16 Score::getRollOverSpriteIDFromPos(Common::Point pos) {
  Common::Array<Channel *> Score::getSpriteIntersections(const Common::Rect &r) {
  	Common::Array<Channel *> intersections;
  	Common::Array<Channel *> appendix;
@@ -15068,7 +15235,7 @@ index f804086350..7c6b6d3275 100644
  
  	for (uint i = 0; i < _channels.size(); i++) {
  		if (!_channels[i]->isEmpty() && !r.findIntersectingRect(_channels[i]->getBbox()).isEmpty()) {
-@@ -1731,9 +2247,19 @@ Common::Array<Channel *> Score::getSpriteIntersections(const Common::Rect &r) {
+@@ -1731,9 +2262,19 @@ Common::Array<Channel *> Score::getSpriteIntersections(const Common::Rect &r) {
  				appendix.push_back(_channels[i]);
  			} else {
  				intersections.push_back(_channels[i]);
@@ -15088,7 +15255,7 @@ index f804086350..7c6b6d3275 100644
  	for (auto &ch : appendix) {
  		intersections.push_back(ch);
  	}
-@@ -1741,6 +2267,31 @@ Common::Array<Channel *> Score::getSpriteIntersections(const Common::Rect &r) {
+@@ -1741,6 +2282,31 @@ Common::Array<Channel *> Score::getSpriteIntersections(const Common::Rect &r) {
  	return intersections;
  }
  
@@ -15120,7 +15287,7 @@ index f804086350..7c6b6d3275 100644
  uint16 Score::getSpriteIdByMemberId(CastMemberID id) {
  	for (uint i = 0; i < _channels.size(); i++)
  		if (_channels[i]->_sprite->_castId == id)
-@@ -1868,6 +2419,43 @@ void Score::playSoundChannel(bool puppetOnly, bool sound1Changed, bool sound2Cha
+@@ -1868,6 +2434,43 @@ void Score::playSoundChannel(bool puppetOnly, bool sound1Changed, bool sound2Cha
  			sound1.asString().c_str(), sound->isChannelPuppet(1), _currentFrame->_mainChannels.soundType1, sound->getChannelVolume(1),
  			sound2.asString().c_str(), sound->isChannelPuppet(2), _currentFrame->_mainChannels.soundType2, sound->getChannelVolume(2));
  
@@ -15164,7 +15331,7 @@ index f804086350..7c6b6d3275 100644
  	if (sound->isChannelPuppet(1)) {
  		sound->playPuppetSound(1);
  	} else if (!puppetOnly && sound1Changed) {
-@@ -1987,6 +2575,10 @@ void Score::loadFrames(Common::SeekableReadStreamEndian &stream, uint16 version,
+@@ -1987,6 +2590,10 @@ void Score::loadFrames(Common::SeekableReadStreamEndian &stream, uint16 version,
  				_numChannelsDisplayed = 120;    // D6
  
  			_framesStream->readUint16(); // Skip
